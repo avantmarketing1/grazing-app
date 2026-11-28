@@ -1,7 +1,8 @@
-import React, { useState } from "react";
-import { AlertTriangle, Plus, Scale, ShieldAlert, Tag, Trash2, Users, X } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { AlertTriangle, Download, Plus, Scale, ShieldAlert, Tag, Trash2, Upload, Users, X } from "lucide-react";
 import { CATTLE_CLASS_META, daysBetween, getMobTreatmentHolds, todayIso } from "../engine/lpaEngine";
 import type { CattleClass, CattleMob, GrazingFarm, IndividualAnimal } from "../types";
+import { exportNlisAnimalsCsv, parseNlisCsv, type ParsedNlisRow } from "../utils/nlisCsv";
 
 interface Props {
   farm: GrazingFarm;
@@ -13,6 +14,12 @@ export function HerdAndMobsView({ farm, onUpdateFarm, onFlash }: Props) {
   const [subTab, setSubTab] = useState<"mobs" | "animals">("mobs");
   const [showMobForm, setShowMobForm] = useState(false);
   const [showAnimalForm, setShowAnimalForm] = useState(false);
+  const [showCsvImport, setShowCsvImport] = useState(false);
+  const [csvRaw, setCsvRaw] = useState("");
+  const [csvParsed, setCsvParsed] = useState<ParsedNlisRow[]>([]);
+  const [csvTargetMobId, setCsvTargetMobId] = useState(farm.mobs[0]?.id || "");
+  const [csvDefaultDate, setCsvDefaultDate] = useState(todayIso());
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [weightTargetId, setWeightTargetId] = useState<string | null>(null);
   const [newWeightKg, setNewWeightKg] = useState("");
   const [newWeightDate, setNewWeightDate] = useState(todayIso());
@@ -160,16 +167,112 @@ export function HerdAndMobsView({ farm, onUpdateFarm, onFlash }: Props) {
     onFlash("Weight recorded & ADG updated.");
   };
 
+  const handleCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const txt = await file.text();
+    setCsvRaw(txt);
+    setCsvParsed(parseNlisCsv(txt));
+    e.target.value = "";
+  };
+
+  const commitCsvImport = () => {
+    if (csvParsed.length === 0) return;
+    let added = 0;
+    let updated = 0;
+
+    onUpdateFarm((f) => {
+      const nextAnimals = [...f.animals];
+      for (const row of csvParsed) {
+        const keyRfid = row.nlisRfid.replace(/\s+/g, "").toLowerCase();
+        const keyVid = row.visualTag.trim().toLowerCase();
+        const existingIdx = nextAnimals.findIndex(
+          (a) =>
+            (keyRfid && a.nlisRfid.replace(/\s+/g, "").toLowerCase() === keyRfid) ||
+            (keyVid && a.visualTag.trim().toLowerCase() === keyVid),
+        );
+        const wDate = row.date || csvDefaultDate;
+        if (existingIdx >= 0) {
+          const cur = nextAnimals[existingIdx];
+          const nextWeights =
+            row.weightKg != null
+              ? [...cur.weights.filter((w) => w.date !== wDate), { date: wDate, kg: row.weightKg }].sort((a, b) =>
+                  a.date.localeCompare(b.date),
+                )
+              : cur.weights;
+          nextAnimals[existingIdx] = {
+            ...cur,
+            nlisRfid: row.nlisRfid || cur.nlisRfid,
+            mobId: csvTargetMobId || cur.mobId,
+            weights: nextWeights,
+          };
+          updated++;
+        } else {
+          nextAnimals.unshift({
+            id: `cow_${crypto.randomUUID().slice(0, 8)}`,
+            visualTag: row.visualTag,
+            nlisRfid: row.nlisRfid,
+            name: "",
+            mobId: csvTargetMobId || null,
+            breed: row.breed || "Angus",
+            sex: row.sex,
+            dob: "",
+            sire: "",
+            dam: "",
+            hgpTreated: false,
+            hgpEarPunchVerified: false,
+            status: "active",
+            weights: row.weightKg != null ? [{ date: wDate, kg: row.weightKg }] : [],
+            notes: row.notes || "Imported from NLIS Stick Reader CSV",
+          });
+          added++;
+        }
+      }
+      return { ...f, animals: nextAnimals };
+    });
+
+    setShowCsvImport(false);
+    setCsvRaw("");
+    setCsvParsed([]);
+    setSubTab("animals");
+    onFlash(`NLIS CSV import complete: ${added} new beast(s), ${updated} updated with weights!`);
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-semibold text-[#1f3a2e] dark:text-[#eef3ec]">Cattle Herd, Mobs &amp; NLIS Register</h2>
           <p className="text-sm text-[#6e6a60] dark:text-[#9eb0a3]">
-            Manage commercial mobs for rotational grazing &amp; DSE stocking rates, plus optional individual NLIS RFID tags, weights &amp; HGP status.
+            Manage commercial mobs for rotational grazing &amp; DSE stocking rates, plus individual NLIS RFID tags, Gallagher/Tru-Test stick reader CSV imports &amp; ADG tracking.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab("animals");
+              setShowCsvImport((v) => !v);
+            }}
+            className="ftf-btn ftf-btn-outline"
+          >
+            <Upload className="w-4 h-4" /> Import Stick Reader CSV
+          </button>
+          {farm.animals.length > 0 ? (
+            <button
+              type="button"
+              onClick={() =>
+                exportNlisAnimalsCsv(
+                  farm.animals,
+                  farm.pic,
+                  new Map(farm.mobs.map((m) => [m.id, m.name])),
+                )
+              }
+              className="ftf-btn ftf-btn-outline"
+            >
+              <Download className="w-4 h-4" /> Export NLIS CSV
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => {
@@ -178,7 +281,7 @@ export function HerdAndMobsView({ farm, onUpdateFarm, onFlash }: Props) {
             }}
             className="ftf-btn ftf-btn-outline"
           >
-            <Tag className="w-4 h-4" /> + Individual Beast (NLIS)
+            <Tag className="w-4 h-4" /> + Individual Beast
           </button>
           <button
             type="button"
@@ -192,6 +295,91 @@ export function HerdAndMobsView({ farm, onUpdateFarm, onFlash }: Props) {
           </button>
         </div>
       </div>
+
+      {showCsvImport ? (
+        <div className="ftf-card p-5 space-y-4 border-2 border-[#c8892f]/50">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-[#1f3a2e] dark:text-[#eef3ec] flex items-center gap-2">
+                <Upload className="w-4 h-4 text-[#c8892f]" /> Bulk Import NLIS RFID / Stick Reader CSV (Gallagher · Tru-Test · Allflex)
+              </h3>
+              <p className="text-xs text-[#6e6a60] dark:text-[#9eb0a3]">
+                Upload a `.csv` / `.txt` export or paste raw 16-digit RFIDs + visual tags + weights. Existing RFIDs automatically receive new weight records for ADG calculation.
+              </p>
+            </div>
+            <button type="button" onClick={() => setShowCsvImport(false)}><X className="w-4 h-4" /></button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block font-medium text-[#5e5a52] dark:text-[#b6c6ba] mb-1">1. Choose Stick Reader File</label>
+              <input ref={fileInputRef} type="file" accept=".csv,.txt" className="hidden" onChange={handleCsvFile} />
+              <button type="button" onClick={() => fileInputRef.current?.click()} className="ftf-btn ftf-btn-outline w-full !py-2 !text-xs">
+                <Upload className="w-3.5 h-3.5" /> Pick CSV / TXT File
+              </button>
+            </div>
+            <div>
+              <label className="block font-medium text-[#5e5a52] dark:text-[#b6c6ba] mb-1">2. Assign to Mob</label>
+              <select className="ftf-input !text-xs" value={csvTargetMobId} onChange={(e) => setCsvTargetMobId(e.target.value)}>
+                <option value="">— Keep existing / Unassigned —</option>
+                {farm.mobs.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name} ({m.headCount} hd)</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-[#5e5a52] dark:text-[#b6c6ba] mb-1">3. Default Weigh Date</label>
+              <input type="date" className="ftf-input !text-xs" value={csvDefaultDate} onChange={(e) => setCsvDefaultDate(e.target.value)} />
+            </div>
+          </div>
+
+          <textarea
+            rows={4}
+            className="ftf-input font-mono-code !text-xs"
+            placeholder={"Or paste CSV / RFID lines directly, e.g.:\nRFID,VisualTag,Weight,Sex\n982 000412891001,V101,412,Steer\n982 000412891002,V102,388,Heifer"}
+            value={csvRaw}
+            onChange={(e) => {
+              setCsvRaw(e.target.value);
+              setCsvParsed(parseNlisCsv(e.target.value));
+            }}
+          />
+
+          {csvParsed.length > 0 ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Detected {csvParsed.length} cattle scan(s) ready to import:
+                </span>
+                <button type="button" onClick={commitCsvImport} className="ftf-btn ftf-btn-primary !py-1.5 !px-4 !text-xs">
+                  Import {csvParsed.length} Record(s) →
+                </button>
+              </div>
+              <div className="max-h-40 overflow-y-auto rounded-xl border border-[#ebe2d0] dark:border-[#2a3e34] text-xs">
+                <table className="w-full text-left">
+                  <thead className="bg-[#f5efe3] dark:bg-[#1a2821] text-[10px] uppercase">
+                    <tr>
+                      <th className="p-2">NLIS RFID</th>
+                      <th className="p-2">Visual Tag</th>
+                      <th className="p-2">Weight</th>
+                      <th className="p-2">Sex / Breed</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#eee6d8] dark:divide-[#24362d]">
+                    {csvParsed.slice(0, 25).map((r, i) => (
+                      <tr key={i}>
+                        <td className="p-2 font-mono-code">{r.nlisRfid || "—"}</td>
+                        <td className="p-2 font-semibold">{r.visualTag}</td>
+                        <td className="p-2">{r.weightKg ? `${r.weightKg} kg` : "—"}</td>
+                        <td className="p-2 capitalize">{r.sex} · {r.breed}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="flex gap-2">
         <button

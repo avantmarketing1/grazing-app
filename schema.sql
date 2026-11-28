@@ -35,9 +35,28 @@ CREATE TABLE IF NOT EXISTS grazing_farms (
   address TEXT NOT NULL DEFAULT '',
   center_lat REAL NOT NULL DEFAULT -28.765,
   center_lng REAL NOT NULL DEFAULT 153.285,
+  gate_token TEXT NOT NULL DEFAULT '',
   data_json TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_grazing_farms_user ON grazing_farms(user_id, updated_at DESC);
+
+-- Public Front-Gate QR Biosecurity Visitor Sign-Ins (merged live into Element 6 Visitor Log)
+CREATE TABLE IF NOT EXISTS gate_visitors (
+  id TEXT PRIMARY KEY,
+  farm_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  visitor_name TEXT NOT NULL,
+  company TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  vehicle_rego TEXT NOT NULL DEFAULT '',
+  purpose TEXT NOT NULL DEFAULT '',
+  visited_other_livestock INTEGER NOT NULL DEFAULT 0,
+  washdown_verified INTEGER NOT NULL DEFAULT 1,
+  areas_accessed TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gate_visitors_farm ON gate_visitors(farm_id, created_at DESC);

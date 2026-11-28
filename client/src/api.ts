@@ -85,13 +85,26 @@ export const api = {
   },
   listFarms: () => req<{ farms: GrazingFarm[] }>("/farms"),
   saveFarm: (farm: GrazingFarm) =>
-    req<{ ok: boolean; id: string; updatedAt: string }>(`/farms/${encodeURIComponent(farm.id)}`, {
+    req<{ ok: boolean; id: string; gateToken?: string; updatedAt: string }>(`/farms/${encodeURIComponent(farm.id)}`, {
       method: "PUT",
       body: JSON.stringify(farm),
     }),
   deleteFarm: (id: string) => req<{ ok: boolean }>(`/farms/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  lookupLotDp: (q: string) =>
-    req<{ ok: boolean; lotDp: string; center: [number, number]; polygon: Array<[number, number]> }>(
-      `/spatial/lot?q=${encodeURIComponent(q)}`,
-    ),
+  deleteGateVisitor: (visitorId: string) =>
+    req<{ ok: boolean }>(`/gate-visitors/${encodeURIComponent(visitorId)}`, { method: "DELETE" }),
+  lookupLotDp: (params: { q?: string; lot?: string; dp?: string; sec?: string }) => {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set("q", params.q);
+    if (params.lot) sp.set("lot", params.lot);
+    if (params.dp) sp.set("dp", params.dp);
+    if (params.sec) sp.set("sec", params.sec);
+    return req<{
+      ok: boolean;
+      lotDp: string;
+      center: [number, number];
+      polygon: Array<[number, number]>;
+      boundaryRings: Array<Array<[number, number]>>;
+      creeks: Array<{ name: string; perenniality: string; coords: Array<[number, number]> }>;
+    }>(`/spatial/lot?${sp.toString()}`);
+  },
 };

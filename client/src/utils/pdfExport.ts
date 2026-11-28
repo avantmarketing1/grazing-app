@@ -67,7 +67,8 @@ function chooseNiceScaleMetres(rawMetres: number): number {
 
 async function renderFarmSatelliteMapDataUrl(farm: GrazingFarm, widthPx: number, heightPx: number): Promise<string | null> {
   const validZones = farm.paddocks.filter((p) => p.coords.length >= 3);
-  if (validZones.length === 0) return null;
+  const boundaryRings = (farm.propertyBoundaryRings ?? []).filter((r) => r.length >= 3);
+  if (validZones.length === 0 && boundaryRings.length === 0) return null;
 
   let minLat = Infinity;
   let maxLat = -Infinity;
@@ -75,6 +76,14 @@ async function renderFarmSatelliteMapDataUrl(farm: GrazingFarm, widthPx: number,
   let maxLng = -Infinity;
   for (const z of validZones) {
     for (const [lat, lng] of z.coords) {
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+    }
+  }
+  for (const ring of boundaryRings) {
+    for (const [lat, lng] of ring) {
       if (lat < minLat) minLat = lat;
       if (lat > maxLat) maxLat = lat;
       if (lng < minLng) minLng = lng;
@@ -136,6 +145,31 @@ async function renderFarmSatelliteMapDataUrl(farm: GrazingFarm, widthPx: number,
     const drawX = Math.round(tileTasks[i].tx * 256 - originWX);
     const drawY = Math.round(tileTasks[i].ty * 256 - originWY);
     ctx.drawImage(img, drawX, drawY, 256, 256);
+  }
+
+  // Draw NSW Spatial Property Boundary rings (amber dashed) & Mapped Creeks (sky blue)
+  for (const ring of boundaryRings) {
+    const pts = ring.map(([lat, lng]) => [lngToWorldX(lng, zoom) - originWX, latToWorldY(lat, zoom) - originWY] as [number, number]);
+    ctx.beginPath();
+    pts.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.closePath();
+    ctx.setLineDash([10, 7]);
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  for (const creek of farm.mappedCreeks ?? []) {
+    if (creek.coords.length < 2) continue;
+    const pts = creek.coords.map(([lat, lng]) => [lngToWorldX(lng, zoom) - originWX, latToWorldY(lat, zoom) - originWY] as [number, number]);
+    ctx.beginPath();
+    pts.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+    ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.strokeStyle = creek.perenniality === "Perennial" ? "#0284c7" : "#38bdf8";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
   }
 
   // Draw paddocks & LPA risk zones
@@ -465,4 +499,101 @@ export function exportFarmJsonBackup(farm: GrazingFarm) {
   a.download = `${safeFilename(farm.name)}-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** Printable, laminate-ready A4 Front-Gate Biosecurity QR Sign (LPA Element 6) */
+export function exportBiosecurityGateSignPdf(farm: GrazingFarm, qrDataUrl: string, gateUrl: string) {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 16;
+
+  // Bold Biosecurity Header Banner
+  doc.setFillColor(...FOREST);
+  doc.rect(0, 0, pageW, 56, "F");
+  doc.setFillColor(...OCHRE);
+  doc.rect(0, 56, pageW, 4, "F");
+
+  doc.setTextColor(226, 180, 107);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.text("STOP · FARM BIOSECURITY IN PLACE (LPA ELEMENT 6)", pageW / 2, 18, { align: "center" });
+
+  doc.setTextColor(251, 248, 242);
+  doc.setFontSize(26);
+  doc.text(farm.name || "CATTLE PROPERTY", pageW / 2, 33, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(12);
+  doc.text(
+    `PIC: ${farm.pic || "—"}   |   ${farm.address || farm.lga || "Australia"}`,
+    pageW / 2,
+    46,
+    { align: "center" },
+  );
+
+  // Big Scannable QR Code Frame
+  const qrSize = 86;
+  const qrX = (pageW - qrSize) / 2;
+  const qrY = 72;
+  doc.setFillColor(...CREAM);
+  doc.setDrawColor(...FOREST);
+  doc.setLineWidth(1.2);
+  doc.roundedRect(qrX - 8, qrY - 8, qrSize + 16, qrSize + 28, 6, 6, "FD");
+  doc.addImage(qrDataUrl, "PNG", qrX, qrY, qrSize, qrSize);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.setTextColor(...FOREST);
+  doc.text("SCAN WITH PHONE CAMERA TO SIGN IN", pageW / 2, qrY + qrSize + 10, { align: "center" });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(...MUTED);
+  doc.text("No app or login required — signs straight into this farm's LPA Visitor Register", pageW / 2, qrY + qrSize + 16, { align: "center" });
+
+  // Visitor Entry Rules
+  let y = qrY + qrSize + 32;
+  doc.setFillColor(...CREAM);
+  doc.setDrawColor(210, 200, 180);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(margin, y, pageW - margin * 2, 54, 4, 4, "FD");
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  doc.setTextColor(...FOREST);
+  doc.text("ALL VISITORS, CARRIERS & CONTRACTORS MUST:", margin + 6, y + 10);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10.5);
+  doc.setTextColor(34, 33, 29);
+  const rules = [
+    "1. Scan the QR code above or contact the property manager before entering paddocks or yards.",
+    "2. Ensure all vehicles, trailers, tyres, and boots are clean and free of soil, manure & weed seeds.",
+    "3. Declare any visits to other livestock properties, saleyards, or abattoirs within the past 7 days.",
+    "4. Keep all gates as found and follow directions for stock-proof & quarantine areas.",
+  ];
+  rules.forEach((line, idx) => {
+    doc.text(line, margin + 6, y + 20 + idx * 8.5, { maxWidth: pageW - margin * 2 - 12 });
+  });
+
+  // Emergency Disease Hotline Bar
+  const emY = pageH - 36;
+  doc.setFillColor(153, 27, 27);
+  doc.roundedRect(margin, emY, pageW - margin * 2, 18, 3, 3, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.text(
+    `EMERGENCY ANIMAL DISEASE WATCH HOTLINE: 1800 675 888   (${farm.biosecurityPlan.emergencyDiseaseContact || "24/7"})`,
+    pageW / 2,
+    emY + 11,
+    { align: "center" },
+  );
+
+  doc.setTextColor(...MUTED);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.text(`Direct link: ${gateUrl}`, pageW / 2, pageH - 10, { align: "center" });
+
+  doc.save(`${safeFilename(farm.name)}-biosecurity-gate-qr-sign.pdf`);
 }

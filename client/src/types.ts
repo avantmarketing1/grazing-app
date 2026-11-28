@@ -220,16 +220,27 @@ export interface BiosecurityPlan {
   emergencyDiseaseContact: string;
 }
 
+export interface PlannedGrazingMove {
+  id: string;
+  mobId: string;
+  paddockId: string;
+  plannedIn: string;
+  plannedOut: string;
+  notes: string;
+}
+
 export interface VisitorLogEntry {
   id: string;
   date: string;
   visitorName: string;
   company: string;
+  phone?: string;
   vehicleRego: string;
   purpose: string;
   visitedOtherLivestock7d: boolean;
   vehicleWashdownVerified: boolean;
   areasAccessed: string;
+  source?: "manual" | "qr_gate";
 }
 
 // ── LPA ELEMENT 7: ANIMAL WELFARE ────────────────────────────────────────────
@@ -282,8 +293,15 @@ export interface RainfallEntry {
   notes: string;
 }
 
+export interface MappedCreekLine {
+  name: string;
+  perenniality: string;
+  coords: Array<[number, number]>;
+}
+
 export interface GrazingFarm {
   id: string;
+  gateToken?: string;
   name: string;
   pic: string;
   lpaNumber: string;
@@ -294,10 +312,13 @@ export interface GrazingFarm {
   ownerName: string;
   centerLat: number;
   centerLng: number;
+  propertyBoundaryRings?: Array<Array<[number, number]>>;
+  mappedCreeks?: MappedCreekLine[];
   paddocks: PaddockZone[];
   mobs: CattleMob[];
   animals: IndividualAnimal[];
   grazingMoves: GrazingMove[];
+  plannedMoves?: PlannedGrazingMove[];
   propertyRisks: PropertyRiskItem[];
   vetChemicals: VetChemical[];
   treatments: AnimalTreatmentRecord[];
@@ -318,6 +339,7 @@ export interface GrazingFarm {
 export type AppTab =
   | "dashboard"
   | "map"
+  | "grazing_chart"
   | "herd"
   | "treatments"
   | "feed_pasture"

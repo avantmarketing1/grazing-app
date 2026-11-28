@@ -51,7 +51,9 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
   const [basemap, setBasemap] = useState<"satellite" | "topo">("satellite");
   const [drawType, setDrawType] = useState<MapZoneType>("paddock");
   const [drawing, setDrawing] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [lotInput, setLotInput] = useState("");
+  const [dpInput, setDpInput] = useState("");
+  const [showCreeks, setShowCreeks] = useState(true);
   const [searching, setSearching] = useState(false);
   const [searchMsg, setSearchMsg] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(farm.paddocks[0]?.id ?? null);
@@ -232,6 +234,47 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
     }
   }, [basemap]);
 
+  // Render persisted NSW Spatial Property Boundaries & Mapped Creeks
+  useEffect(() => {
+    const group = parcelLayerRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+    group.clearLayers();
+
+    const rings = farm.propertyBoundaryRings ?? [];
+    for (const ring of rings) {
+      if (ring.length < 3) continue;
+      L.polygon(ring, {
+        color: "#f59e0b",
+        weight: 3,
+        dashArray: "8 6",
+        fillColor: "#f59e0b",
+        fillOpacity: 0.04,
+        interactive: false,
+      }).addTo(group);
+    }
+
+    if (showCreeks) {
+      for (const creek of farm.mappedCreeks ?? []) {
+        if (creek.coords.length < 2) continue;
+        // Soft riparian halo + crisp NSW Hydrography blue line
+        L.polyline(creek.coords, {
+          color: "#38bdf8",
+          weight: 9,
+          opacity: 0.24,
+          interactive: false,
+        }).addTo(group);
+        const line = L.polyline(creek.coords, {
+          color: creek.perenniality === "Perennial" ? "#0284c7" : "#38bdf8",
+          weight: creek.perenniality === "Perennial" ? 3 : 2,
+          dashArray: creek.perenniality === "Perennial" ? undefined : "5 4",
+        });
+        line.bindTooltip(`${creek.name} (${creek.perenniality})`, { sticky: true });
+        line.addTo(group);
+      }
+    }
+  }, [farm.propertyBoundaryRings, farm.mappedCreeks, showCreeks]);
+
   // Render polygons with live grazing / rest / WHP / Element 1 Risk colours
   useEffect(() => {
     const group = zoneLayerRef.current;
@@ -315,45 +358,62 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
     }
   };
 
-  const handleSearch = async (e: React.FormEvent) => {
+  const handleLotLookup = async (e: React.FormEvent) => {
     e.preventDefault();
-    const q = searchQuery.trim();
-    if (!q || !mapRef.current) return;
+    const lot = lotInput.trim();
+    const dp = dpInput.trim();
+    if (!lot || !dp || !mapRef.current) return;
     setSearching(true);
     setSearchMsg(null);
     try {
-      if (/\b(DP|SP)\s*\d+/i.test(q)) {
-        const lot = await api.lookupLotDp(q);
-        parcelLayerRef.current?.clearLayers();
-        const parcelPoly = L.polygon(lot.polygon, {
-          color: "#f59e0b",
-          weight: 2.5,
-          dashArray: "6 5",
-          fillOpacity: 0.04,
-          interactive: false,
-        }).addTo(parcelLayerRef.current!);
-        mapRef.current.fitBounds(parcelPoly.getBounds(), { padding: [36, 36] });
-        setSearchMsg(`Found NSW parcel ${lot.lotDp}`);
-        onUpdateFarm((f) => ({ ...f, lotDp: lot.lotDp, centerLat: lot.center[0], centerLng: lot.center[1] }));
+      const res = await api.lookupLotDp({ lot, dp });
+      onUpdateFarm((f) => ({
+        ...f,
+        lotDp: res.lotDp,
+        centerLat: res.center[0],
+        centerLng: res.center[1],
+        propertyBoundaryRings: res.boundaryRings,
+        mappedCreeks: res.creeks,
+      }));
+      if (res.boundaryRings[0]?.length >= 3) {
+        const bounds = L.polygon(res.boundaryRings[0]).getBounds();
+        mapRef.current.fitBounds(bounds, { padding: [36, 36] });
       } else {
-        const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=au&q=${encodeURIComponent(q + ", Australia")}`,
-        );
-        const hits = (await res.json()) as Array<{ lat: string; lon: string; display_name: string }>;
-        if (!hits.length) {
-          setSearchMsg("Location not found — try a town, road address, or NSW Lot/DP.");
-        } else {
-          const lat = Number(hits[0].lat);
-          const lng = Number(hits[0].lon);
-          mapRef.current.setView([lat, lng], 16);
-          setSearchMsg(hits[0].display_name.split(",").slice(0, 2).join(", "));
-        }
+        mapRef.current.setView(res.center, 16);
       }
+      const areaHa = (computePolygonMetrics(res.boundaryRings[0] || []).areaM2 / 10000).toFixed(2);
+      const msg = `Mapped NSW ${res.lotDp} (${areaHa} ha) + ${res.creeks.length} mapped creek/watercourse segment(s)!`;
+      setSearchMsg(msg);
+      onFlash(msg);
     } catch (err) {
       setSearchMsg((err as Error).message);
     } finally {
       setSearching(false);
     }
+  };
+
+  const createPaddockFromBoundary = () => {
+    const ring = farm.propertyBoundaryRings?.[0];
+    if (!ring || ring.length < 3) return;
+    const metrics = computePolygonMetrics(ring);
+    const newZone: PaddockZone = {
+      id: `pad_${crypto.randomUUID().slice(0, 8)}`,
+      name: farm.lotDp ? `${farm.lotDp} Main` : "Whole Property",
+      zoneType: "paddock",
+      coords: ring,
+      areaM2: metrics.areaM2,
+      perimeterM: metrics.perimeterM,
+      centroid: metrics.centroid,
+      pastureType: "Kikuyu / Setaria / Clover",
+      waterSource: "trough",
+      shadeRating: "moderate",
+      targetRestDays: 45,
+      currentCoverKgDmHa: 2800,
+      notes: "Imported from NSW Spatial Cadastre boundary",
+    };
+    onUpdateFarm((f) => ({ ...f, paddocks: [...f.paddocks, newZone] }));
+    setSelectedId(newZone.id);
+    onFlash(`Created paddock from NSW boundary (${(metrics.areaM2 / 10000).toFixed(2)} ha).`);
   };
 
   const locateMe = () => {
@@ -457,25 +517,60 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       {/* Left: Interactive Satellite Grazing & Risk Map */}
       <div className="lg:col-span-7 xl:col-span-8 space-y-3">
-        <div className="relative h-full min-h-[460px] lg:min-h-[640px] rounded-2xl overflow-hidden border border-[#dfd5c2] dark:border-[#26382f] shadow-sm">
-          {/* Floating Search & Draw Controls */}
-          <div className="absolute top-3 left-14 right-3 z-[400] flex flex-wrap items-center gap-2 pointer-events-none">
-            <form
-              onSubmit={handleSearch}
-              className="pointer-events-auto flex items-center bg-white/95 dark:bg-[#141f1a]/95 backdrop-blur rounded-full shadow-md border border-[#dcd2be] dark:border-[#2f453a] px-3 py-1.5 flex-1 min-w-[200px] max-w-sm"
-            >
-              <Search className="w-4 h-4 text-[#6e6a60] dark:text-[#9eb0a3] mr-2 shrink-0" />
+        {/* NSW Spatial ArcGIS REST Lot & DP Boundary + Creek Mapper Bar */}
+        <form
+          onSubmit={handleLotLookup}
+          className="ftf-card p-3 flex flex-wrap items-center gap-2 text-xs"
+        >
+          <span className="font-semibold text-[#1f3a2e] dark:text-[#eef3ec] inline-flex items-center gap-1.5 mr-1">
+            <Search className="w-3.5 h-3.5 text-[#c8892f]" /> NSW Spatial Map (Lot &amp; DP):
+          </span>
+          <input
+            value={lotInput}
+            onChange={(e) => setLotInput(e.target.value)}
+            placeholder="Lot # (e.g. 12)"
+            className="ftf-input !w-28 !py-1.5 !text-xs"
+          />
+          <input
+            value={dpInput}
+            onChange={(e) => setDpInput(e.target.value)}
+            placeholder="DP # (e.g. 755684)"
+            className="ftf-input !w-36 !py-1.5 !text-xs"
+          />
+          <button
+            type="submit"
+            disabled={searching || !lotInput.trim() || !dpInput.trim()}
+            className="ftf-btn ftf-btn-primary !py-1.5 !px-3.5 !text-xs disabled:opacity-45"
+          >
+            {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
+            Map Boundaries &amp; Creeks
+          </button>
+          {(farm.mappedCreeks?.length ?? 0) > 0 ? (
+            <label className="inline-flex items-center gap-1.5 ml-1 text-[#1f3a2e] dark:text-[#a8d8ba] font-semibold cursor-pointer">
               <input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="NSW Lot/DP or road address…"
-                className="w-full text-xs bg-transparent focus:outline-none text-[#22211d] dark:text-[#eef3ec] placeholder:text-[#7c7669] dark:placeholder:text-[#84998b]"
+                type="checkbox"
+                checked={showCreeks}
+                onChange={(e) => setShowCreeks(e.target.checked)}
+                className="accent-sky-600"
               />
-              <button type="submit" disabled={searching} className="text-xs font-bold text-[#1f3a2e] dark:text-[#a8d8ba] px-2 hover:text-[#c8892f]">
-                {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Go"}
-              </button>
-            </form>
+              NSW Creeks ({farm.mappedCreeks?.length})
+            </label>
+          ) : null}
+          {(farm.propertyBoundaryRings?.length ?? 0) > 0 ? (
+            <button
+              type="button"
+              onClick={createPaddockFromBoundary}
+              className="ftf-btn ftf-btn-outline !py-1 !px-2.5 !text-[11px] ml-auto"
+              title="Create a grazing paddock directly from your NSW Lot/DP boundary"
+            >
+              + Paddock from Lot Boundary
+            </button>
+          ) : null}
+        </form>
 
+        <div className="relative h-full min-h-[460px] lg:min-h-[600px] rounded-2xl overflow-hidden border border-[#dfd5c2] dark:border-[#26382f] shadow-sm">
+          {/* Floating Draw & Layer Controls */}
+          <div className="absolute top-3 left-14 right-3 z-[400] flex flex-wrap items-center gap-2 pointer-events-none">
             <button
               type="button"
               onClick={() => startDraw("paddock")}
@@ -536,25 +631,28 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
             </div>
           ) : null}
 
-          <div ref={containerRef} className="w-full h-full min-h-[460px] lg:min-h-[640px]" />
+          <div ref={containerRef} className="w-full h-full min-h-[460px] lg:min-h-[600px]" />
         </div>
 
         {/* Live Map Legend */}
         <div className="ftf-card px-4 py-2.5 flex flex-wrap items-center gap-4 text-xs text-[#4f4b43] dark:text-[#c4cfc5]">
           <span className="inline-flex items-center gap-1.5 font-semibold">
+            <span className="w-3 h-1 bg-amber-500 border border-dashed border-amber-500" /> NSW Lot Boundary
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold">
+            <span className="w-3 h-1 bg-sky-500" /> Mapped NSW Creeks
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold">
             <span className="w-3 h-3 rounded-full bg-blue-600" /> Grazing Now
           </span>
           <span className="inline-flex items-center gap-1.5 font-semibold">
-            <span className="w-3 h-3 rounded-full bg-green-600" /> Ready to Graze
+            <span className="w-3 h-3 rounded-full bg-green-600" /> Ready
           </span>
           <span className="inline-flex items-center gap-1.5 font-semibold">
-            <span className="w-3 h-3 rounded-full bg-amber-600" /> Recovering (Resting)
+            <span className="w-3 h-3 rounded-full bg-amber-600" /> Resting
           </span>
           <span className="inline-flex items-center gap-1.5 font-semibold">
-            <span className="w-3 h-3 rounded-full bg-red-600" /> Chemical WHP / LPA Risk Zone
-          </span>
-          <span className="inline-flex items-center gap-1.5 font-semibold">
-            <span className="w-3 h-3 rounded-full bg-teal-700" /> Riparian / Shade Buffer
+            <span className="w-3 h-3 rounded-full bg-red-600" /> WHP / LPA Risk
           </span>
         </div>
       </div>

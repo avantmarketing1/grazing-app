@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from "react";
-import { Award, CloudRain, DollarSign, HeartHandshake, Plus, ShieldCheck, Trash2, UserCheck, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Award, CloudRain, Copy, DollarSign, ExternalLink, HeartHandshake, Plus, Printer, QrCode, ShieldCheck, Trash2, UserCheck, X } from "lucide-react";
+import QRCode from "qrcode";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { api } from "../api";
 import { todayIso, type LpaAuditSummary } from "../engine/lpaEngine";
 import type { FarmExpense, GrazingFarm, HusbandryEvent, TrainingRecord, VisitorLogEntry } from "../types";
+import { exportBiosecurityGateSignPdf } from "../utils/pdfExport";
 
 interface Props {
   farm: GrazingFarm;
@@ -19,6 +22,21 @@ export function BiosecurityWelfareView({ farm, onUpdateFarm, onFlash }: Props) {
   const [showVisitor, setShowVisitor] = useState(false);
   const [showTraining, setShowTraining] = useState(false);
   const [showHusbandry, setShowHusbandry] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+
+  const gateUrl = farm.gateToken
+    ? `${window.location.origin}/grazing/app/gate/${encodeURIComponent(farm.gateToken)}`
+    : "";
+
+  useEffect(() => {
+    if (!gateUrl) {
+      setQrDataUrl("");
+      return;
+    }
+    QRCode.toDataURL(gateUrl, { width: 420, margin: 2, color: { dark: "#1f3a2e", light: "#ffffff" } })
+      .then((u) => setQrDataUrl(u))
+      .catch(() => setQrDataUrl(""));
+  }, [gateUrl]);
 
   const [vForm, setVForm] = useState<Omit<VisitorLogEntry, "id">>({
     date: todayIso(),
@@ -217,6 +235,64 @@ export function BiosecurityWelfareView({ farm, onUpdateFarm, onFlash }: Props) {
         </div>
       </div>
 
+      {/* Front-Gate QR Code Biosecurity Sign-In Card (LPA Element 6) */}
+      <div className="ftf-card p-5 bg-gradient-to-r from-[#1f3a2e] to-[#284d3c] dark:from-[#152820] dark:to-[#1d3b2d] text-[#fbf8f2] border-[#1f3a2e] dark:border-[#2c4d3e]">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-5">
+          <div className="space-y-2 flex-1">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#e2b46b]">
+              <QrCode className="w-4 h-4" /> LPA Element 6 · Front-Gate QR Biosecurity Sign-In
+            </div>
+            <h3 className="text-xl font-semibold">Let Visitors &amp; Carriers Sign In From Their Phone</h3>
+            <p className="text-xs sm:text-sm text-[#d6e1d7] max-w-2xl">
+              Print and laminate this A4 gate sign for your front gate or loading ramp. Livestock carriers, vets, and contractors simply scan the QR
+              code with their phone camera (no account required) — their name, vehicle rego, and washdown declaration flow straight into your Visitor
+              Log below.
+            </p>
+            {gateUrl ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={!qrDataUrl}
+                  onClick={() => {
+                    if (qrDataUrl) exportBiosecurityGateSignPdf(farm, qrDataUrl, gateUrl);
+                    onFlash("Downloaded laminate-ready A4 Biosecurity Gate QR Sign PDF!");
+                  }}
+                  className="ftf-btn ftf-btn-ochre !text-xs disabled:opacity-50"
+                >
+                  <Printer className="w-4 h-4" /> Print A4 Gate Sign PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(gateUrl).catch(() => {});
+                    onFlash("Copied Front-Gate Biosecurity Sign-In URL!");
+                  }}
+                  className="ftf-btn bg-white/15 hover:bg-white/25 text-white !text-xs"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Copy Gate Link
+                </button>
+                <a
+                  href={gateUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ftf-btn bg-white/10 hover:bg-white/20 text-[#e2b46b] !text-xs"
+                >
+                  Preview Gate Form <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            ) : (
+              <p className="text-xs text-[#e2b46b]">Sync your property once online to generate your unique Front-Gate QR Code.</p>
+            )}
+          </div>
+          {qrDataUrl ? (
+            <div className="bg-white p-2.5 rounded-2xl shadow-lg shrink-0 text-center">
+              <img src={qrDataUrl} alt="Biosecurity Gate QR Code" className="w-32 h-32 rounded-lg" />
+              <div className="text-[10px] font-bold text-[#1f3a2e] mt-1">SCAN AT GATE</div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
       {/* Action Buttons for Logs */}
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={() => setShowVisitor((v) => !v)} className="ftf-btn ftf-btn-outline">
@@ -332,10 +408,29 @@ export function BiosecurityWelfareView({ farm, onUpdateFarm, onFlash }: Props) {
             farm.visitorLogs.map((v) => (
               <div key={v.id} className="rounded-lg bg-[#fbf8f2] dark:bg-[#1a2821] p-2.5 text-xs flex justify-between gap-2">
                 <div>
-                  <div className="font-semibold text-[#1f3a2e] dark:text-[#eef3ec]">{v.visitorName} ({v.company || "Visitor"})</div>
-                  <div className="text-[11px] text-[#6e6a60] dark:text-[#9eb0a3]">{v.date} · {v.vehicleRego} · {v.vehicleWashdownVerified ? "Clean ✓" : "Check"}</div>
+                  <div className="font-semibold text-[#1f3a2e] dark:text-[#eef3ec] flex items-center gap-1.5 flex-wrap">
+                    <span>{v.visitorName} ({v.company || "Visitor"})</span>
+                    {v.source === "qr_gate" ? (
+                      <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-900 dark:text-emerald-300">
+                        QR GATE
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="text-[11px] text-[#6e6a60] dark:text-[#9eb0a3]">
+                    {v.date} · {v.vehicleRego} · {v.vehicleWashdownVerified ? "Clean ✓" : "Check"}
+                    {v.visitedOtherLivestock7d ? " · ⚠ Other stock <7d" : ""}
+                  </div>
                 </div>
-                <button type="button" onClick={() => onUpdateFarm((f) => ({ ...f, visitorLogs: f.visitorLogs.filter((x) => x.id !== v.id) }))} className="text-neutral-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (v.source === "qr_gate") api.deleteGateVisitor(v.id).catch(() => {});
+                    onUpdateFarm((f) => ({ ...f, visitorLogs: f.visitorLogs.filter((x) => x.id !== v.id) }));
+                  }}
+                  className="text-neutral-400 hover:text-red-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
               </div>
             ))
           )}

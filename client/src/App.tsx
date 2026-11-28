@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Calendar,
   CheckCircle2,
   Cloud,
+  CloudOff,
   DatabaseBackup,
   DollarSign,
   Download,
@@ -13,6 +15,7 @@ import {
   LogOut,
   Map as MapIcon,
   Moon,
+  RefreshCw,
   Sun,
   Syringe,
   Truck,
@@ -24,17 +27,20 @@ import { AuthGate } from "./components/AuthGate";
 import { BiosecurityWelfareView, BusinessAndRainfallView } from "./components/BiosecurityWelfareAndBusinessViews";
 import { DashboardView } from "./components/DashboardView";
 import { DispatchAndNlisView } from "./components/DispatchAndNlisView";
+import { GrazingChartView } from "./components/GrazingChartView";
 import { GrazingMapView } from "./components/GrazingMapView";
 import { HerdAndMobsView } from "./components/HerdAndMobsView";
 import { AnimalTreatmentsView, FeedAndPastureView } from "./components/TreatmentsAndFeedViews";
 import { evaluateLpaAuditReadiness, makeStarterFarm } from "./engine/lpaEngine";
 import { useTheme } from "./hooks/useTheme";
 import type { AppTab, GrazingFarm, LandownerUser } from "./types";
+import { offlineStore } from "./utils/offlineStore";
 import { exportFarmJsonBackup, exportLpaAuditBinderPdf } from "./utils/pdfExport";
 
 const NAV_TABS: Array<{ key: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { key: "dashboard", label: "Dashboard & LPA", icon: LayoutDashboard },
   { key: "map", label: "Grazing Map (E1)", icon: MapIcon },
+  { key: "grazing_chart", label: "Grazing Chart", icon: Calendar },
   { key: "herd", label: "Herd & NLIS", icon: Users },
   { key: "treatments", label: "Treatments (E2)", icon: Syringe },
   { key: "feed_pasture", label: "Feed & Pasture (E3)", icon: Wheat },
@@ -51,36 +57,129 @@ export default function App() {
   const [farms, setFarms] = useState<GrazingFarm[]>([]);
   const [activeId, setActiveId] = useState<string>("");
   const [tab, setTab] = useState<AppTab>("dashboard");
-  const [syncState, setSyncState] = useState<"idle" | "saving" | "saved">("idle");
+  const [syncState, setSyncState] = useState<"idle" | "saving" | "saved" | "offline">("idle");
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== "undefined" ? navigator.onLine : true));
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const farmsRef = useRef<GrazingFarm[]>(farms);
+  farmsRef.current = farms;
 
-  const flash = (msg: string) => {
+  const flash = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
-  };
-
-  const loadFarmsForUser = useCallback(async (u: LandownerUser) => {
-    try {
-      const res = await api.listFarms();
-      if (res.farms.length > 0) {
-        const normalized = res.farms.map((f) => ({ ...makeStarterFarm(u.name), ...f }));
-        setFarms(normalized);
-        setActiveId(normalized[0].id);
-      } else {
-        const starter = makeStarterFarm(u.name);
-        setFarms([starter]);
-        setActiveId(starter.id);
-        await api.saveFarm(starter).catch(() => {});
-      }
-    } catch {
-      const starter = makeStarterFarm(u.name);
-      setFarms([starter]);
-      setActiveId(starter.id);
-    }
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
   }, []);
+
+  const flushOfflineQueue = useCallback(
+    async (u: LandownerUser, currentFarms: GrazingFarm[]) => {
+      const dirtyIds = await offlineStore.getDirtyFarmIds(u.id);
+      if (dirtyIds.length === 0) {
+        setPendingSyncCount(0);
+        return;
+      }
+      setSyncState("saving");
+      let synced = 0;
+      for (const fid of dirtyIds) {
+        const target = currentFarms.find((f) => f.id === fid);
+        if (!target) {
+          await offlineStore.clearFarmDirty(u.id, fid);
+          continue;
+        }
+        try {
+          const res = await api.saveFarm(target);
+          if (res.gateToken && !target.gateToken) {
+            setFarms((prev) => prev.map((x) => (x.id === fid ? { ...x, gateToken: res.gateToken } : x)));
+          }
+          await offlineStore.clearFarmDirty(u.id, fid);
+          synced++;
+        } catch {
+          setSyncState("offline");
+          break;
+        }
+      }
+      const remaining = await offlineStore.getDirtyFarmIds(u.id);
+      setPendingSyncCount(remaining.length);
+      if (remaining.length === 0) {
+        setSyncState("saved");
+        if (synced > 0) flash(`Synced ${synced} offline yard change(s) to cloud!`);
+      }
+    },
+    [flash],
+  );
+
+  const loadFarmsForUser = useCallback(
+    async (u: LandownerUser) => {
+      await offlineStore.saveUser(u);
+      const cachedFarms = await offlineStore.loadFarms(u.id);
+      const dirtyIds = await offlineStore.getDirtyFarmIds(u.id);
+      setPendingSyncCount(dirtyIds.length);
+
+      try {
+        const res = await api.listFarms();
+        if (res.farms.length > 0) {
+          // Preserve any locally-dirty farms that haven't pushed yet
+          const dirtySet = new Set(dirtyIds);
+          const merged = res.farms.map((remote) => {
+            const local = cachedFarms?.find((c) => c.id === remote.id);
+            const base = makeStarterFarm(u.name);
+            if (local && dirtySet.has(remote.id)) {
+              return { ...base, ...local, gateToken: remote.gateToken || local.gateToken, visitorLogs: remote.visitorLogs || local.visitorLogs };
+            }
+            return { ...base, ...remote };
+          });
+          setFarms(merged);
+          setActiveId(merged[0].id);
+          await offlineStore.saveFarms(u.id, merged);
+          if (dirtyIds.length > 0) {
+            flushOfflineQueue(u, merged);
+          }
+        } else {
+          const starter = cachedFarms?.[0] ?? makeStarterFarm(u.name);
+          const saved = await api.saveFarm(starter).catch(() => null);
+          const ready = saved?.gateToken ? { ...starter, gateToken: saved.gateToken } : starter;
+          setFarms([ready]);
+          setActiveId(ready.id);
+          await offlineStore.saveFarms(u.id, [ready]);
+        }
+      } catch {
+        // Offline Yard Mode fallback — load full farm snapshot from IndexedDB!
+        if (cachedFarms && cachedFarms.length > 0) {
+          setFarms(cachedFarms);
+          setActiveId(cachedFarms[0].id);
+          setSyncState("offline");
+        } else {
+          const starter = makeStarterFarm(u.name);
+          setFarms([starter]);
+          setActiveId(starter.id);
+          setSyncState("offline");
+        }
+      }
+    },
+    [flushOfflineQueue],
+  );
+
+  // Track browser online/offline transitions & auto-sync yard queue on reconnect
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      if (user) {
+        flushOfflineQueue(user, farmsRef.current);
+      }
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setSyncState("offline");
+      flash("Offline Yard Mode active — changes save locally and auto-sync in reception.");
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [user, flushOfflineQueue, flash]);
 
   useEffect(() => {
     (async () => {
@@ -92,7 +191,14 @@ export default function App() {
           await loadFarmsForUser(res.user);
         }
       } catch {
-        /* show auth gate */
+        // Network error while offline in the yards? Restore cached user & farms from IndexedDB!
+        if (!navigator.onLine) {
+          const cachedUser = await offlineStore.loadUser();
+          if (cachedUser) {
+            setUser(cachedUser);
+            await loadFarmsForUser(cachedUser);
+          }
+        }
       } finally {
         setAuthLoading(false);
       }
@@ -115,29 +221,58 @@ export default function App() {
         const target = prev.find((x) => x.id === activeId) ?? prev[0];
         if (!target) return prev;
         const nextFarm = { ...updater(target), updatedAt: new Date().toISOString() };
-        setSyncState("saving");
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(async () => {
-          try {
-            await api.saveFarm(nextFarm);
-            setSyncState("saved");
-          } catch {
-            setSyncState("idle");
-          }
-        }, 700);
-        return prev.map((x) => (x.id === nextFarm.id ? nextFarm : x));
+        const nextAll = prev.map((x) => (x.id === nextFarm.id ? nextFarm : x));
+
+        if (user) {
+          // Immediately persist to IndexedDB so zero data is lost even if browser closes offline in the yards
+          offlineStore.saveFarms(user.id, nextAll);
+          offlineStore.markFarmDirty(user.id, nextFarm.id).then((d) => setPendingSyncCount(d.length));
+        }
+
+        if (!navigator.onLine) {
+          setSyncState("offline");
+        } else {
+          setSyncState("saving");
+          if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = setTimeout(async () => {
+            try {
+              const res = await api.saveFarm(nextFarm);
+              if (res.gateToken && !nextFarm.gateToken) {
+                setFarms((cur) => cur.map((x) => (x.id === nextFarm.id ? { ...x, gateToken: res.gateToken } : x)));
+              }
+              if (user) {
+                const rem = await offlineStore.clearFarmDirty(user.id, nextFarm.id);
+                setPendingSyncCount(rem.length);
+              }
+              setSyncState("saved");
+            } catch {
+              setSyncState("offline");
+            }
+          }, 700);
+        }
+        return nextAll;
       });
     },
-    [activeId],
+    [activeId, user],
   );
 
   const handleNewFarm = async () => {
     if (!user) return;
     const nf = makeStarterFarm(user.name);
     nf.name = `Property ${farms.length + 1}`;
-    setFarms((prev) => [nf, ...prev]);
+    const next = [nf, ...farms];
+    setFarms(next);
     setActiveId(nf.id);
-    await api.saveFarm(nf).catch(() => {});
+    await offlineStore.saveFarms(user.id, next);
+    try {
+      const res = await api.saveFarm(nf);
+      if (res.gateToken) {
+        setFarms((cur) => cur.map((x) => (x.id === nf.id ? { ...x, gateToken: res.gateToken } : x)));
+      }
+    } catch {
+      const rem = await offlineStore.markFarmDirty(user.id, nf.id);
+      setPendingSyncCount(rem.length);
+    }
     flash(`Created "${nf.name}"`);
   };
 
@@ -195,10 +330,25 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="hidden lg:inline-flex items-center gap-1 text-[#c5d6c8]">
-              <Cloud className="w-3.5 h-3.5" />
-              {syncState === "saving" ? "Saving…" : "Synced"}
-            </span>
+            {/* Live Offline-First Yard Mode Indicator */}
+            {!isOnline || syncState === "offline" || pendingSyncCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => user && flushOfflineQueue(user, farms)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40 font-semibold"
+                title="Offline Yard Mode: saved in IndexedDB — click to sync now when in signal"
+              >
+                {!isOnline ? <CloudOff className="w-3.5 h-3.5" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                {!isOnline ? "Yard Offline" : "Sync Pending"}
+                {pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ""}
+              </button>
+            ) : (
+              <span className="hidden lg:inline-flex items-center gap-1 text-[#c5d6c8]">
+                <Cloud className="w-3.5 h-3.5" />
+                {syncState === "saving" ? "Saving…" : "Synced"}
+              </span>
+            )}
+
             <button
               type="button"
               disabled={exportingPdf}
@@ -337,6 +487,7 @@ export default function App() {
           />
         ) : null}
         {tab === "map" ? <GrazingMapView farm={activeFarm} onUpdateFarm={updateFarm} onFlash={flash} /> : null}
+        {tab === "grazing_chart" ? <GrazingChartView farm={activeFarm} onUpdateFarm={updateFarm} onFlash={flash} /> : null}
         {tab === "herd" ? <HerdAndMobsView farm={activeFarm} onUpdateFarm={updateFarm} onFlash={flash} /> : null}
         {tab === "treatments" ? <AnimalTreatmentsView farm={activeFarm} onUpdateFarm={updateFarm} onFlash={flash} /> : null}
         {tab === "feed_pasture" ? <FeedAndPastureView farm={activeFarm} onUpdateFarm={updateFarm} onFlash={flash} /> : null}

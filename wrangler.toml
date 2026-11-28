@@ -19,6 +19,11 @@ binding = "DB"
 database_name = "canopy-db"
 database_id = "9619ce57-77e4-4956-bd6f-4c3d1b1a2650"
 
+# Service binding to Canopy Worker for zero-secret AWS SES password reset delegation
+[[services]]
+binding = "CANOPY_AUTH"
+service = "canopy-permaculture"
+
 [vars]
 SITE_URL = "https://fieldtoforestfarm.com.au"
 BASE_PATH = "/grazing/app"
