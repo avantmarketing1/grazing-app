@@ -1,0 +1,186 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #fbf8f2;
+    color: #22211d;
+  }
+
+  .dark body {
+    background-color: #0d1411;
+    color: #e8eee6;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Fraunces", Georgia, serif;
+  }
+
+  .font-mono-code {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.ftf-card {
+  background: #ffffff;
+  border: 1px solid #e6decb;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(31, 58, 46, 0.04);
+}
+.dark .ftf-card {
+  background: #141f1a;
+  border-color: #26382f;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+.ftf-input {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid #d9cfb9;
+  background: #fbf8f2;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.875rem;
+  color: #22211d;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.ftf-input:focus {
+  outline: none;
+  border-color: #1f3a2e;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(31, 58, 46, 0.12);
+}
+.dark .ftf-input {
+  border-color: #2f453a;
+  background: #1a2821;
+  color: #eef3ec;
+}
+.dark .ftf-input::placeholder {
+  color: #7d9284;
+}
+.dark .ftf-input:focus {
+  border-color: #5ea981;
+  background: #1e2e26;
+  box-shadow: 0 0 0 3px rgba(94, 169, 129, 0.2);
+}
+
+.ftf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border-radius: 9999px;
+  padding: 0.5rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: all 0.15s ease;
+  cursor: pointer;
+}
+.ftf-btn-primary {
+  background: #1f3a2e;
+  color: #fbf8f2;
+}
+.ftf-btn-primary:hover {
+  background: #2c4e3e;
+}
+.dark .ftf-btn-primary {
+  background: #2f684e;
+  color: #ffffff;
+}
+.dark .ftf-btn-primary:hover {
+  background: #3a7c5e;
+}
+.ftf-btn-ochre {
+  background: #c8892f;
+  color: #ffffff;
+}
+.ftf-btn-ochre:hover {
+  background: #ab711f;
+}
+.ftf-btn-outline {
+  background: #ffffff;
+  color: #1f3a2e;
+  border: 1px solid #d5cab4;
+}
+.ftf-btn-outline:hover {
+  background: #f5efe3;
+}
+.dark .ftf-btn-outline {
+  background: #1a2821;
+  color: #dce7de;
+  border-color: #30473c;
+}
+.dark .ftf-btn-outline:hover {
+  background: #24372d;
+}
+
+.leaflet-container {
+  font-family: "Inter", sans-serif;
+  z-index: 1;
+}
+.dark .leaflet-container {
+  background: #0d1411;
+}
+.dark .leaflet-bar a,
+.dark .leaflet-pm-toolbar .button-container .leaflet-buttons-control-button {
+  background-color: #16231d !important;
+  color: #e8eee6 !important;
+  border-color: #2d4237 !important;
+}
+.dark .leaflet-bar a:hover,
+.dark .leaflet-pm-toolbar .button-container .leaflet-buttons-control-button:hover {
+  background-color: #22352c !important;
+}
+.dark .leaflet-pm-toolbar .control-icon {
+  filter: invert(0.92) hue-rotate(160deg);
+}
+.dark .leaflet-control-attribution {
+  background: rgba(13, 20, 17, 0.85) !important;
+  color: #a9bbb0 !important;
+}
+.dark .leaflet-control-attribution a {
+  color: #e2b46b !important;
+}
+
+.grazing-paddock-tooltip {
+  background: rgba(21, 40, 31, 0.92) !important;
+  color: #fbf8f2 !important;
+  border: 1px solid rgba(200, 137, 47, 0.7) !important;
+  border-radius: 8px !important;
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important;
+}
+.grazing-paddock-tooltip::before {
+  display: none !important;
+}
+
+.grazing-hazard-tooltip {
+  background: rgba(127, 29, 29, 0.94) !important;
+  color: #fef2f2 !important;
+  border: 1px solid rgba(252, 165, 165, 0.8) !important;
+  border-radius: 8px !important;
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+}
+.grazing-hazard-tooltip::before {
+  display: none !important;
+}
+
+.dark .recharts-default-tooltip {
+  background-color: #141f1a !important;
+  border-color: #2f453a !important;
+  color: #eef3ec !important;
+  border-radius: 10px !important;
+}
+.dark .recharts-tooltip-label {
+  color: #e2b46b !important;
+}
+.dark .recharts-legend-item-text {
+  color: #c4cfc5 !important;
+}

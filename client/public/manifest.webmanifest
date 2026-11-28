@@ -1,0 +1,15 @@
+{
+  "name": "Field to Forest Grazing & LPA OS",
+  "short_name": "Grazing LPA",
+  "start_url": "/grazing/app/",
+  "display": "standalone",
+  "background_color": "#fbf8f2",
+  "theme_color": "#1f3a2e",
+  "icons": [
+    {
+      "src": "/grazing/app/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
