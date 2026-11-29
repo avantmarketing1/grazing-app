@@ -104,6 +104,7 @@ export const api = {
       center: [number, number];
       polygon: Array<[number, number]>;
       boundaryRings: Array<Array<[number, number]>>;
+      mergedSections?: number;
       creeks: Array<{ name: string; perenniality: string; coords: Array<[number, number]> }>;
     }>(`/spatial/lot?${sp.toString()}`);
   },

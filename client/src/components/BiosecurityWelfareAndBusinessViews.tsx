@@ -248,6 +248,17 @@ export function BiosecurityWelfareView({ farm, onUpdateFarm, onFlash }: Props) {
               code with their phone camera (no account required) — their name, vehicle rego, and washdown declaration flow straight into your Visitor
               Log below.
             </p>
+            <div className="max-w-md pt-0.5">
+              <label className="block text-[11px] font-semibold text-[#e2b46b] mb-1">
+                Farm Address shown next to PIC on Gate Sign-In Form &amp; Printable Sign
+              </label>
+              <input
+                value={farm.address}
+                onChange={(e) => onUpdateFarm((f) => ({ ...f, address: e.target.value }))}
+                placeholder="e.g. 123 Koonorigan Rd, Koonorigan NSW 2480"
+                className="w-full rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-[#e2b46b]"
+              />
+            </div>
             {gateUrl ? (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button

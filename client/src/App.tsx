@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Sun,
   Syringe,
+  Trash2,
   Truck,
   Users,
   Wheat,
@@ -276,6 +277,27 @@ export default function App() {
     flash(`Created "${nf.name}"`);
   };
 
+  const handleDeleteFarm = async () => {
+    if (!user || !activeFarm || farms.length <= 1) return;
+    const label = activeFarm.pic ? `${activeFarm.name} (PIC ${activeFarm.pic})` : activeFarm.name;
+    if (!window.confirm(`Delete property "${label}" and all its paddocks, herd records, and gate logs? This cannot be undone.`)) {
+      return;
+    }
+    const targetId = activeFarm.id;
+    const remaining = farms.filter((f) => f.id !== targetId);
+    setFarms(remaining);
+    setActiveId(remaining[0]?.id ?? "");
+    await offlineStore.saveFarms(user.id, remaining);
+    const remDirty = await offlineStore.clearFarmDirty(user.id, targetId);
+    setPendingSyncCount(remDirty.length);
+    try {
+      await api.deleteFarm(targetId);
+      flash(`Deleted "${activeFarm.name}".`);
+    } catch {
+      flash(`Removed "${activeFarm.name}" locally — reconnect to complete cloud deletion.`);
+    }
+  };
+
   const handleExportPdf = async () => {
     if (!activeFarm || !audit || exportingPdf) return;
     setExportingPdf(true);
@@ -454,13 +476,31 @@ export default function App() {
               placeholder="LPA Accreditation #"
               className="rounded-lg border border-[#d5cab4] dark:border-[#2f453a] bg-white dark:bg-[#1a2821] px-2.5 py-1.5 font-mono-code text-[#22211d] dark:text-[#eef3ec] w-36"
             />
+            <input
+              value={activeFarm.address}
+              onChange={(e) => updateFarm((f) => ({ ...f, address: e.target.value }))}
+              placeholder="Farm Address (e.g. 123 Road, Town NSW)"
+              title="Property street / road address (shown on Gate Sign-In Form & LPA Audit PDF)"
+              className="rounded-lg border border-[#d5cab4] dark:border-[#2f453a] bg-white dark:bg-[#1a2821] px-2.5 py-1.5 text-[#22211d] dark:text-[#eef3ec] w-56 sm:w-64"
+            />
             <button
               type="button"
               onClick={handleNewFarm}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#d5cab4] dark:border-[#2f453a] bg-white dark:bg-[#1a2821] hover:bg-[#fbf8f2] dark:hover:bg-[#23352c] font-semibold text-[#1f3a2e] dark:text-[#dce7de]"
+              title="Add another property / PIC"
             >
               <FolderPlus className="w-3.5 h-3.5" /> + PIC
             </button>
+            {farms.length > 1 ? (
+              <button
+                type="button"
+                onClick={handleDeleteFarm}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/60 font-semibold text-red-700 dark:text-red-300"
+                title={`Delete currently selected property "${activeFarm.name}"`}
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete PIC
+              </button>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-[#1f3a2e] dark:text-[#dce7de] font-semibold">

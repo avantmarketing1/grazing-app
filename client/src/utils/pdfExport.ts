@@ -1,6 +1,6 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { getPaddockLiveStatus, type LpaAuditSummary } from "../engine/lpaEngine";
+import { getPaddockLiveStatus, mergeSeveredParcelRings, type LpaAuditSummary } from "../engine/lpaEngine";
 import type { GrazingFarm } from "../types";
 
 const FOREST: [number, number, number] = [31, 58, 46];
@@ -67,7 +67,8 @@ function chooseNiceScaleMetres(rawMetres: number): number {
 
 async function renderFarmSatelliteMapDataUrl(farm: GrazingFarm, widthPx: number, heightPx: number): Promise<string | null> {
   const validZones = farm.paddocks.filter((p) => p.coords.length >= 3);
-  const boundaryRings = (farm.propertyBoundaryRings ?? []).filter((r) => r.length >= 3);
+  const rawBoundaryRings = (farm.propertyBoundaryRings ?? []).filter((r) => r.length >= 3);
+  const boundaryRings = rawBoundaryRings.length > 1 ? [mergeSeveredParcelRings(rawBoundaryRings)] : rawBoundaryRings;
   if (validZones.length === 0 && boundaryRings.length === 0) return null;
 
   let minLat = Infinity;

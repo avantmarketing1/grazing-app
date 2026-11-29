@@ -21,6 +21,7 @@ import {
   daysBetween,
   getPaddockLiveStatus,
   MAP_ZONE_META,
+  mergeSeveredParcelRings,
   todayIso,
 } from "../engine/lpaEngine";
 import type { GrazingFarm, GrazingMove, MapZoneType, PaddockZone, PropertyRiskItem } from "../types";
@@ -241,7 +242,8 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
     if (!group || !map) return;
     group.clearLayers();
 
-    const rings = farm.propertyBoundaryRings ?? [];
+    const rawRings = farm.propertyBoundaryRings ?? [];
+    const rings = rawRings.length > 1 ? [mergeSeveredParcelRings(rawRings)] : rawRings;
     for (const ring of rings) {
       if (ring.length < 3) continue;
       L.polygon(ring, {
@@ -382,7 +384,11 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
         mapRef.current.setView(res.center, 16);
       }
       const areaHa = (computePolygonMetrics(res.boundaryRings[0] || []).areaM2 / 10000).toFixed(2);
-      const msg = `Mapped NSW ${res.lotDp} (${areaHa} ha) + ${res.creeks.length} mapped creek/watercourse segment(s)!`;
+      const mergedNote =
+        res.mergedSections && res.mergedSections > 1
+          ? ` · ${res.mergedSections} sections merged into 1 whole-property boundary`
+          : "";
+      const msg = `Mapped NSW ${res.lotDp} (${areaHa} ha${mergedNote}) + ${res.creeks.length} mapped creek/watercourse segment(s)!`;
       setSearchMsg(msg);
       onFlash(msg);
     } catch (err) {
@@ -393,12 +399,14 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
   };
 
   const createPaddockFromBoundary = () => {
-    const ring = farm.propertyBoundaryRings?.[0];
+    const rawRings = farm.propertyBoundaryRings ?? [];
+    if (rawRings.length === 0) return;
+    const ring = rawRings.length > 1 ? mergeSeveredParcelRings(rawRings) : rawRings[0];
     if (!ring || ring.length < 3) return;
     const metrics = computePolygonMetrics(ring);
     const newZone: PaddockZone = {
       id: `pad_${crypto.randomUUID().slice(0, 8)}`,
-      name: farm.lotDp ? `${farm.lotDp} Main` : "Whole Property",
+      name: farm.lotDp ? `${farm.lotDp} Whole Property` : "Whole Property",
       zoneType: "paddock",
       coords: ring,
       areaM2: metrics.areaM2,
@@ -409,11 +417,15 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
       shadeRating: "moderate",
       targetRestDays: 45,
       currentCoverKgDmHa: 2800,
-      notes: "Imported from NSW Spatial Cadastre boundary",
+      notes: "Imported from NSW Spatial Cadastre whole-property boundary",
     };
-    onUpdateFarm((f) => ({ ...f, paddocks: [...f.paddocks, newZone] }));
+    onUpdateFarm((f) => ({
+      ...f,
+      propertyBoundaryRings: [ring],
+      paddocks: [...f.paddocks, newZone],
+    }));
     setSelectedId(newZone.id);
-    onFlash(`Created paddock from NSW boundary (${(metrics.areaM2 / 10000).toFixed(2)} ha).`);
+    onFlash(`Created whole-property paddock from NSW boundary (${(metrics.areaM2 / 10000).toFixed(2)} ha).`);
   };
 
   const locateMe = () => {
