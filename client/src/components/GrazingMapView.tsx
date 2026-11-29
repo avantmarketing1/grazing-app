@@ -21,7 +21,6 @@ import {
   daysBetween,
   getPaddockLiveStatus,
   MAP_ZONE_META,
-  mergeSeveredParcelRings,
   todayIso,
 } from "../engine/lpaEngine";
 import type { GrazingFarm, GrazingMove, MapZoneType, PaddockZone, PropertyRiskItem } from "../types";
@@ -242,8 +241,7 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
     if (!group || !map) return;
     group.clearLayers();
 
-    const rawRings = farm.propertyBoundaryRings ?? [];
-    const rings = rawRings.length > 1 ? [mergeSeveredParcelRings(rawRings)] : rawRings;
+    const rings = farm.propertyBoundaryRings ?? [];
     for (const ring of rings) {
       if (ring.length < 3) continue;
       L.polygon(ring, {
@@ -377,18 +375,18 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
         propertyBoundaryRings: res.boundaryRings,
         mappedCreeks: res.creeks,
       }));
-      if (res.boundaryRings[0]?.length >= 3) {
-        const bounds = L.polygon(res.boundaryRings[0]).getBounds();
+      const validRings = res.boundaryRings.filter((r) => r.length >= 3);
+      if (validRings.length > 0) {
+        const bounds = L.featureGroup(validRings.map((r) => L.polygon(r))).getBounds();
         mapRef.current.fitBounds(bounds, { padding: [36, 36] });
       } else {
         mapRef.current.setView(res.center, 16);
       }
-      const areaHa = (computePolygonMetrics(res.boundaryRings[0] || []).areaM2 / 10000).toFixed(2);
-      const mergedNote =
-        res.mergedSections && res.mergedSections > 1
-          ? ` · ${res.mergedSections} sections merged into 1 whole-property boundary`
-          : "";
-      const msg = `Mapped NSW ${res.lotDp} (${areaHa} ha${mergedNote}) + ${res.creeks.length} mapped creek/watercourse segment(s)!`;
+      const totalAreaHa = (
+        validRings.reduce((sum, r) => sum + computePolygonMetrics(r).areaM2, 0) / 10000
+      ).toFixed(2);
+      const sectionNote = validRings.length > 1 ? ` across ${validRings.length} sections` : "";
+      const msg = `Mapped NSW ${res.lotDp} (${totalAreaHa} ha${sectionNote}) + ${res.creeks.length} mapped creek/watercourse segment(s)!`;
       setSearchMsg(msg);
       onFlash(msg);
     } catch (err) {
@@ -399,33 +397,44 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
   };
 
   const createPaddockFromBoundary = () => {
-    const rawRings = farm.propertyBoundaryRings ?? [];
-    if (rawRings.length === 0) return;
-    const ring = rawRings.length > 1 ? mergeSeveredParcelRings(rawRings) : rawRings[0];
-    if (!ring || ring.length < 3) return;
-    const metrics = computePolygonMetrics(ring);
-    const newZone: PaddockZone = {
-      id: `pad_${crypto.randomUUID().slice(0, 8)}`,
-      name: farm.lotDp ? `${farm.lotDp} Whole Property` : "Whole Property",
-      zoneType: "paddock",
-      coords: ring,
-      areaM2: metrics.areaM2,
-      perimeterM: metrics.perimeterM,
-      centroid: metrics.centroid,
-      pastureType: "Kikuyu / Setaria / Clover",
-      waterSource: "trough",
-      shadeRating: "moderate",
-      targetRestDays: 45,
-      currentCoverKgDmHa: 2800,
-      notes: "Imported from NSW Spatial Cadastre whole-property boundary",
-    };
+    const validRings = (farm.propertyBoundaryRings ?? []).filter((r) => r.length >= 3);
+    if (validRings.length === 0) return;
+
+    const multi = validRings.length > 1;
+    const createdZones: PaddockZone[] = validRings.map((ring, idx) => {
+      const metrics = computePolygonMetrics(ring);
+      const baseName = farm.lotDp || "Property";
+      const name = multi ? `${baseName} Section ${idx + 1}` : `${baseName} Main`;
+      return {
+        id: `pad_${crypto.randomUUID().slice(0, 8)}`,
+        name,
+        zoneType: "paddock",
+        coords: ring,
+        areaM2: metrics.areaM2,
+        perimeterM: metrics.perimeterM,
+        centroid: metrics.centroid,
+        pastureType: "Kikuyu / Setaria / Clover",
+        waterSource: "trough",
+        shadeRating: "moderate",
+        targetRestDays: 45,
+        currentCoverKgDmHa: 2800,
+        notes: multi
+          ? `Imported from NSW Spatial Cadastre boundary (Section ${idx + 1} of ${validRings.length})`
+          : "Imported from NSW Spatial Cadastre boundary",
+      };
+    });
+
+    const totalHa = (createdZones.reduce((s, z) => s + z.areaM2, 0) / 10000).toFixed(2);
     onUpdateFarm((f) => ({
       ...f,
-      propertyBoundaryRings: [ring],
-      paddocks: [...f.paddocks, newZone],
+      paddocks: [...f.paddocks, ...createdZones],
     }));
-    setSelectedId(newZone.id);
-    onFlash(`Created whole-property paddock from NSW boundary (${(metrics.areaM2 / 10000).toFixed(2)} ha).`);
+    setSelectedId(createdZones[0].id);
+    onFlash(
+      multi
+        ? `Created ${createdZones.length} paddocks from NSW Lot/DP sections (${totalHa} ha total).`
+        : `Created paddock from NSW boundary (${totalHa} ha).`,
+    );
   };
 
   const locateMe = () => {
@@ -573,9 +582,11 @@ export function GrazingMapView({ farm, onUpdateFarm, onFlash }: Props) {
               type="button"
               onClick={createPaddockFromBoundary}
               className="ftf-btn ftf-btn-outline !py-1 !px-2.5 !text-[11px] ml-auto"
-              title="Create a grazing paddock directly from your NSW Lot/DP boundary"
+              title="Create a grazing paddock for each mapped NSW Lot/DP boundary section"
             >
-              + Paddock from Lot Boundary
+              {(farm.propertyBoundaryRings?.length ?? 0) > 1
+                ? `+ Paddocks from Lot (${farm.propertyBoundaryRings?.length} Sections)`
+                : "+ Paddock from Lot Boundary"}
             </button>
           ) : null}
         </form>

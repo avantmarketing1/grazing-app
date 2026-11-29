@@ -736,122 +736,6 @@ const NSW_CADASTRE_URL =
 const NSW_HYDRO_URL =
   "https://portal.spatial.nsw.gov.au/server/rest/services/NSW_Water_Theme/MapServer/5/query";
 
-/**
- * Merges multi-section Lot/DP polygons (e.g. a property split into 2+ halves by a Crown road
- * easement / enclosure permit) into a single continuous whole-property outer boundary polygon
- * while preserving all exact outer NSW Cadastre vertices along both sides.
- */
-function mergeSeveredParcelRings(rawRings: Array<Array<[number, number]>>): Array<[number, number]> {
-  const cleaned = rawRings
-    .map((ring) => {
-      const pts = ring.slice();
-      if (pts.length > 1) {
-        const first = pts[0];
-        const last = pts[pts.length - 1];
-        if (Math.abs(first[0] - last[0]) < 1e-8 && Math.abs(first[1] - last[1]) < 1e-8) {
-          pts.pop();
-        }
-      }
-      if (pts.length < 3) return null;
-      // Ensure Counter-Clockwise orientation in (x=lng, y=lat)
-      let area2 = 0;
-      for (let i = 0; i < pts.length; i++) {
-        const [y1, x1] = pts[i];
-        const [y2, x2] = pts[(i + 1) % pts.length];
-        area2 += x1 * y2 - x2 * y1;
-      }
-      if (area2 < 0) pts.reverse();
-      return pts;
-    })
-    .filter((r): r is Array<[number, number]> => Boolean(r && r.length >= 3));
-
-  if (cleaned.length === 0) return [];
-  if (cleaned.length === 1) return [...cleaned[0], cleaned[0][0]];
-
-  // Build tagged points across all sections and compute their CCW convex hull
-  type TaggedPt = { poly: number; idx: number; lat: number; lng: number };
-  const allPts: TaggedPt[] = [];
-  cleaned.forEach((ring, poly) => {
-    ring.forEach(([lat, lng], idx) => allPts.push({ poly, idx, lat, lng }));
-  });
-
-  allPts.sort((a, b) => (a.lng !== b.lng ? a.lng - b.lng : a.lat - b.lat));
-  const cross = (o: TaggedPt, a: TaggedPt, b: TaggedPt) =>
-    (a.lng - o.lng) * (b.lat - o.lat) - (a.lat - o.lat) * (b.lng - o.lng);
-
-  const lower: TaggedPt[] = [];
-  for (const p of allPts) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-      lower.pop();
-    }
-    lower.push(p);
-  }
-  const upper: TaggedPt[] = [];
-  for (let i = allPts.length - 1; i >= 0; i--) {
-    const p = allPts[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-      upper.pop();
-    }
-    upper.push(p);
-  }
-  const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
-  if (hull.length < 3) return [...cleaned[0], cleaned[0][0]];
-
-  // Map which vertex indices on each polygon lie on the outer convex hull
-  const hullIdxByPoly = new Map<number, Set<number>>();
-  for (const h of hull) {
-    let set = hullIdxByPoly.get(h.poly);
-    if (!set) {
-      set = new Set<number>();
-      hullIdxByPoly.set(h.poly, set);
-    }
-    set.add(h.idx);
-  }
-
-  // Walk CCW around the convex hull: follow exact outer cadastre vertices along each section
-  // and bridge straight across the road easement gap whenever transitioning between sections.
-  const merged: Array<[number, number]> = [];
-  const pushPt = (pt: [number, number]) => {
-    const prev = merged[merged.length - 1];
-    if (!prev || Math.abs(prev[0] - pt[0]) > 1e-8 || Math.abs(prev[1] - pt[1]) > 1e-8) {
-      merged.push(pt);
-    }
-  };
-
-  for (let k = 0; k < hull.length; k++) {
-    const cur = hull[k];
-    const nxt = hull[(k + 1) % hull.length];
-    pushPt([cur.lat, cur.lng]);
-
-    if (cur.poly === nxt.poly) {
-      const ring = cleaned[cur.poly];
-      const polyHullSet = hullIdxByPoly.get(cur.poly);
-      const n = ring.length;
-      const walk: Array<[number, number]> = [];
-      let idx = (cur.idx + 1) % n;
-      let validArc = true;
-      for (let steps = 0; steps < n; steps++) {
-        if (idx === nxt.idx) break;
-        if (polyHullSet?.has(idx)) {
-          validArc = false;
-          break;
-        }
-        walk.push(ring[idx]);
-        idx = (idx + 1) % n;
-      }
-      if (validArc) {
-        for (const pt of walk) pushPt(pt);
-      }
-    }
-  }
-
-  if (merged.length < 3) {
-    const fallback = hull.map((h) => [h.lat, h.lng] as [number, number]);
-    return [...fallback, fallback[0]];
-  }
-  return [...merged, merged[0]];
-}
-
 app.get(`${BASE}/api/spatial/lot`, async (c) => {
   let lot = (c.req.query("lot") || "").trim().toUpperCase();
   let sec = (c.req.query("sec") || "").trim().toUpperCase();
@@ -901,7 +785,8 @@ app.get(`${BASE}/api/spatial/lot`, async (c) => {
     return c.json({ error: `Parcel Lot ${lot} ${plan} was not found in NSW Spatial Services Cadastre.` }, 404);
   }
 
-  // Collect ALL polygon rings across EVERY matching feature (handles MultiPolygon AND multi-feature severed lots)
+  // Preserve EVERY exact NSW Cadastre polygon section across all matching features
+  // (e.g. both halves of a Lot/DP divided by a Crown road easement / enclosure permit)
   const rawRings: number[][][] = [];
   for (const feat of features) {
     if (!feat.geometry) continue;
@@ -919,14 +804,9 @@ app.get(`${BASE}/api/spatial/lot`, async (c) => {
     return c.json({ error: `No valid boundary geometry found for Lot ${lot} ${plan}.` }, 404);
   }
 
-  const latLngRings: Array<Array<[number, number]>> = rawRings.map((ring) =>
+  const boundaryRings: Array<Array<[number, number]>> = rawRings.map((ring) =>
     ring.map(([lng, lat]) => [Number(lat.toFixed(6)), Number(lng.toFixed(6))] as [number, number]),
   );
-
-  // If the property is split into 2+ sections by a road easement / enclosure permit,
-  // unify them into a single continuous whole-property boundary while preserving outer fence lines.
-  const unifiedRing = latLngRings.length > 1 ? mergeSeveredParcelRings(latLngRings) : latLngRings[0];
-  const boundaryRings: Array<Array<[number, number]>> = [unifiedRing];
 
   let minLat = Infinity,
     maxLat = -Infinity,
@@ -1018,7 +898,7 @@ app.get(`${BASE}/api/spatial/lot`, async (c) => {
     center: [centerLat, centerLng] as [number, number],
     polygon: boundaryRings[0],
     boundaryRings,
-    mergedSections: latLngRings.length,
+    sectionCount: boundaryRings.length,
     creeks,
   });
 });
