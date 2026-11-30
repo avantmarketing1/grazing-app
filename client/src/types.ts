@@ -4,6 +4,30 @@ export interface LandownerUser {
   name: string;
 }
 
+export interface UserEntitlement {
+  allowed: boolean;
+  tier: "big_scrub_free" | "grandfathered_free" | "admin_override" | "active_sub" | "trial" | "expired";
+  label: string;
+  emailVerified: boolean;
+  onboardingComplete: boolean;
+  isBigScrubFree: boolean;
+  distanceKm: number | null;
+  trialDaysLeft: number | null;
+  trialEndsAt: string | null;
+  subscriptionStatus: string;
+  currentPeriodEnd: string | null;
+  canManageBilling: boolean;
+}
+
+export interface LandownerPropertySeed {
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  lotDp: string;
+  boundaryRings: Array<Array<[number, number]>>;
+  mappedCreeks: MappedCreekLine[];
+}
+
 export type MapZoneType = "paddock" | "risk_hazard" | "riparian_buffer" | "yards_water";
 
 export interface PaddockZone {

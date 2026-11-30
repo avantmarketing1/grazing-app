@@ -24,7 +24,7 @@ import {
   Wheat,
 } from "lucide-react";
 import { api, saveClientSession } from "./api";
-import { AuthGate } from "./components/AuthGate";
+import { AuthGate, EntitlementGate } from "./components/AuthGate";
 import { BiosecurityWelfareView, BusinessAndRainfallView } from "./components/BiosecurityWelfareAndBusinessViews";
 import { DashboardView } from "./components/DashboardView";
 import { DispatchAndNlisView } from "./components/DispatchAndNlisView";
@@ -34,7 +34,7 @@ import { HerdAndMobsView } from "./components/HerdAndMobsView";
 import { AnimalTreatmentsView, FeedAndPastureView } from "./components/TreatmentsAndFeedViews";
 import { evaluateLpaAuditReadiness, makeStarterFarm } from "./engine/lpaEngine";
 import { useTheme } from "./hooks/useTheme";
-import type { AppTab, GrazingFarm, LandownerUser } from "./types";
+import type { AppTab, GrazingFarm, LandownerPropertySeed, LandownerUser, UserEntitlement } from "./types";
 import { offlineStore } from "./utils/offlineStore";
 import { exportFarmJsonBackup, exportLpaAuditBinderPdf } from "./utils/pdfExport";
 
@@ -53,6 +53,7 @@ const NAV_TABS: Array<{ key: AppTab; label: string; icon: React.ComponentType<{ 
 export default function App() {
   const { isDark, toggleTheme } = useTheme();
   const [user, setUser] = useState<LandownerUser | null>(null);
+  const [entitlement, setEntitlement] = useState<UserEntitlement | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
   const [farms, setFarms] = useState<GrazingFarm[]>([]);
@@ -111,7 +112,7 @@ export default function App() {
   );
 
   const loadFarmsForUser = useCallback(
-    async (u: LandownerUser) => {
+    async (u: LandownerUser, propertySeed?: LandownerPropertySeed | null) => {
       await offlineStore.saveUser(u);
       const cachedFarms = await offlineStore.loadFarms(u.id);
       const dirtyIds = await offlineStore.getDirtyFarmIds(u.id);
@@ -137,7 +138,21 @@ export default function App() {
             flushOfflineQueue(u, merged);
           }
         } else {
-          const starter = cachedFarms?.[0] ?? makeStarterFarm(u.name);
+          const baseStarter = cachedFarms?.[0] ?? makeStarterFarm(u.name);
+          const starter: GrazingFarm =
+            propertySeed && propertySeed.lat != null && propertySeed.lng != null
+              ? {
+                  ...baseStarter,
+                  centerLat: propertySeed.lat,
+                  centerLng: propertySeed.lng,
+                  address: propertySeed.address || baseStarter.address,
+                  lotDp: propertySeed.lotDp || baseStarter.lotDp,
+                  propertyBoundaryRings:
+                    propertySeed.boundaryRings?.length > 0 ? propertySeed.boundaryRings : baseStarter.propertyBoundaryRings,
+                  mappedCreeks:
+                    propertySeed.mappedCreeks?.length > 0 ? propertySeed.mappedCreeks : baseStarter.mappedCreeks,
+                }
+              : baseStarter;
           const saved = await api.saveFarm(starter).catch(() => null);
           const ready = saved?.gateToken ? { ...starter, gateToken: saved.gateToken } : starter;
           setFarms([ready]);
@@ -189,7 +204,10 @@ export default function App() {
         if (res.authenticated && res.user) {
           if (res.token) saveClientSession(res.token, res.user);
           setUser(res.user);
-          await loadFarmsForUser(res.user);
+          setEntitlement(res.entitlement ?? null);
+          if (!res.entitlement || res.entitlement.allowed) {
+            await loadFarmsForUser(res.user, res.property ?? null);
+          }
         }
       } catch {
         // Network error while offline in the yards? Restore cached user & farms from IndexedDB!
@@ -314,6 +332,7 @@ export default function App() {
   const handleLogout = async () => {
     await api.logout();
     setUser(null);
+    setEntitlement(null);
     setFarms([]);
   };
 
@@ -325,16 +344,46 @@ export default function App() {
     );
   }
 
-  if (!user || !activeFarm || !audit) {
+  if (!user) {
     return (
       <AuthGate
         isDark={isDark}
         onToggleTheme={toggleTheme}
-        onAuthenticated={async (u) => {
+        onAuthenticated={async (u, ent, prop) => {
           setUser(u);
-          await loadFarmsForUser(u);
+          setEntitlement(ent ?? null);
+          if (!ent || ent.allowed) {
+            await loadFarmsForUser(u, prop ?? null);
+          }
         }}
       />
+    );
+  }
+
+  if (entitlement && (!entitlement.emailVerified || !entitlement.onboardingComplete || !entitlement.allowed)) {
+    return (
+      <EntitlementGate
+        user={user}
+        entitlement={entitlement}
+        onRefresh={async () => {
+          const res = await api.me();
+          if (res.authenticated && res.user) {
+            setEntitlement(res.entitlement ?? null);
+            if (!res.entitlement || res.entitlement.allowed) {
+              await loadFarmsForUser(res.user, res.property ?? null);
+            }
+          }
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (!activeFarm || !audit) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#fbf8f2] dark:bg-[#0d1411] text-[#1f3a2e] dark:text-[#e8eee6] gap-2 text-sm font-medium">
+        <Loader2 className="w-5 h-5 animate-spin text-[#c8892f]" /> Loading your property…
+      </div>
     );
   }
 
@@ -402,6 +451,13 @@ export default function App() {
             >
               Regen <ExternalLink className="w-3 h-3" />
             </a>
+            <a
+              href="/billing?next=/grazing/app"
+              className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[#e2b46b] font-medium"
+              title="Manage your Field to Forest Ecosystem Membership"
+            >
+              Membership
+            </a>
             <button
               type="button"
               onClick={toggleTheme}
@@ -442,6 +498,18 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {entitlement?.tier === "trial" && entitlement.allowed ? (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 text-center text-xs text-[#1f3a2e] dark:text-[#f5efe3] flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+          <span>
+            <strong>30-Day Free Trial</strong> · {entitlement.trialDaysLeft ?? 1}{" "}
+            {(entitlement.trialDaysLeft ?? 1) === 1 ? "day" : "days"} left across all 3 Field to Forest apps
+          </span>
+          <a href="/billing?next=/grazing/app" className="font-bold text-[#c8892f] dark:text-[#e2a94c] underline underline-offset-2">
+            Upgrade ($20 AUD/mo) →
+          </a>
+        </div>
+      ) : null}
 
       {/* Property / PIC / LPA Identification Bar */}
       <div className="bg-[#f5efe3] dark:bg-[#131e19] border-b border-[#e4dac5] dark:border-[#24362d]">

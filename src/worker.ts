@@ -49,6 +49,42 @@ async function hashPassword(password: string, salt: string): Promise<string> {
   return toHex(bits);
 }
 
+function constantTimeEqualHex(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
+type AccessTier = "big_scrub_free" | "grandfathered_free" | "admin_override" | "active_sub" | "trial" | "expired";
+
+interface UserEntitlement {
+  allowed: boolean;
+  tier: AccessTier;
+  label: string;
+  emailVerified: boolean;
+  onboardingComplete: boolean;
+  isBigScrubFree: boolean;
+  distanceKm: number | null;
+  trialDaysLeft: number | null;
+  trialEndsAt: string | null;
+  subscriptionStatus: string;
+  currentPeriodEnd: string | null;
+  canManageBilling: boolean;
+}
+
+interface LandownerPropertySeed {
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  lotDp: string;
+  boundaryRings: Array<Array<[number, number]>>;
+  mappedCreeks: Array<{ name: string; perenniality: string; coords: Array<[number, number]> }>;
+}
+
 function escapeHtml(s: string): string {
   return String(s || "")
     .replace(/&/g, "&amp;")
@@ -94,6 +130,32 @@ async function ensureSchema(db: D1Database) {
     db.prepare(`CREATE TABLE IF NOT EXISTS password_resets (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS grazing_farms (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, pic TEXT NOT NULL DEFAULT '', lpa_number TEXT NOT NULL DEFAULT '', lot_dp TEXT NOT NULL DEFAULT '', lga TEXT NOT NULL DEFAULT 'Lismore City', address TEXT NOT NULL DEFAULT '', center_lat REAL NOT NULL DEFAULT -28.765, center_lng REAL NOT NULL DEFAULT 153.285, gate_token TEXT NOT NULL DEFAULT '', data_json TEXT NOT NULL, updated_at TEXT NOT NULL, created_at TEXT NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS gate_visitors (id TEXT PRIMARY KEY, farm_id TEXT NOT NULL, date TEXT NOT NULL, visitor_name TEXT NOT NULL, company TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', vehicle_rego TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', visited_other_livestock INTEGER NOT NULL DEFAULT 0, washdown_verified INTEGER NOT NULL DEFAULT 1, areas_accessed TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS landowner_profiles (
+        user_id TEXT PRIMARY KEY,
+        first_name TEXT NOT NULL DEFAULT '',
+        email_verified_at TEXT,
+        onboarding_completed_at TEXT,
+        address TEXT NOT NULL DEFAULT '',
+        lat REAL,
+        lng REAL,
+        lot_dp TEXT NOT NULL DEFAULT '',
+        boundary_rings_json TEXT NOT NULL DEFAULT '[]',
+        mapped_creeks_json TEXT NOT NULL DEFAULT '[]',
+        area_ha REAL NOT NULL DEFAULT 0,
+        distance_big_scrub_km REAL,
+        access_tier TEXT NOT NULL DEFAULT 'trial',
+        trial_starts_at TEXT,
+        trial_ends_at TEXT,
+        stripe_customer_id TEXT NOT NULL DEFAULT '',
+        stripe_subscription_id TEXT NOT NULL DEFAULT '',
+        subscription_status TEXT NOT NULL DEFAULT 'none',
+        current_period_end TEXT,
+        admin_note TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+    ),
   ]);
   // Safely add gate_token column if upgrading an existing grazing_farms table
   try {
@@ -171,15 +233,200 @@ app.get(`${BASE}/api/health`, (c) =>
   }),
 );
 
+async function getUserEntitlementAndProperty(
+  db: D1Database,
+  userId: string,
+  name = "",
+): Promise<{ entitlement: UserEntitlement; property: LandownerPropertySeed | null }> {
+  await ensureSchema(db);
+  const p = await db
+    .prepare(
+      `SELECT user_id, first_name, email_verified_at, onboarding_completed_at, address, lat, lng, lot_dp,
+              boundary_rings_json, mapped_creeks_json, distance_big_scrub_km, access_tier, trial_ends_at,
+              stripe_customer_id, subscription_status, current_period_end
+       FROM landowner_profiles WHERE user_id = ? LIMIT 1`,
+    )
+    .bind(userId)
+    .first<{
+      user_id: string;
+      first_name: string;
+      email_verified_at: string | null;
+      onboarding_completed_at: string | null;
+      address: string;
+      lat: number | null;
+      lng: number | null;
+      lot_dp: string;
+      boundary_rings_json: string;
+      mapped_creeks_json: string;
+      distance_big_scrub_km: number | null;
+      access_tier: AccessTier;
+      trial_ends_at: string | null;
+      stripe_customer_id: string;
+      subscription_status: string;
+      current_period_end: string | null;
+    }>();
+
+  if (!p) {
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO landowner_profiles
+         (user_id, first_name, email_verified_at, onboarding_completed_at, access_tier, updated_at, created_at)
+         VALUES (?, ?, ?, ?, 'grandfathered_free', ?, ?)`,
+      )
+      .bind(userId, name, now, now, now, now)
+      .run();
+    return {
+      entitlement: {
+        allowed: true,
+        tier: "grandfathered_free",
+        label: "Founding Member · Free Access",
+        emailVerified: true,
+        onboardingComplete: true,
+        isBigScrubFree: false,
+        distanceKm: null,
+        trialDaysLeft: null,
+        trialEndsAt: null,
+        subscriptionStatus: "none",
+        currentPeriodEnd: null,
+        canManageBilling: false,
+      },
+      property: null,
+    };
+  }
+
+  let boundaryRings: Array<Array<[number, number]>> = [];
+  let mappedCreeks: Array<{ name: string; perenniality: string; coords: Array<[number, number]> }> = [];
+  try {
+    const parsed = JSON.parse(p.boundary_rings_json || "[]");
+    if (Array.isArray(parsed)) boundaryRings = parsed;
+  } catch {
+    /* ignore */
+  }
+  try {
+    const parsed = JSON.parse(p.mapped_creeks_json || "[]");
+    if (Array.isArray(parsed)) mappedCreeks = parsed;
+  } catch {
+    /* ignore */
+  }
+
+  const property: LandownerPropertySeed | null =
+    p.lat != null && p.lng != null
+      ? {
+          address: p.address || "",
+          lat: p.lat,
+          lng: p.lng,
+          lotDp: p.lot_dp || "",
+          boundaryRings,
+          mappedCreeks,
+        }
+      : null;
+
+  const emailVerified = Boolean(p.email_verified_at);
+  const onboardingComplete = Boolean(p.onboarding_completed_at);
+  const distanceKm = typeof p.distance_big_scrub_km === "number" ? Number(p.distance_big_scrub_km.toFixed(1)) : null;
+  const canManageBilling = Boolean(p.stripe_customer_id);
+
+  if (p.access_tier === "big_scrub_free" || p.access_tier === "grandfathered_free" || p.access_tier === "admin_override") {
+    return {
+      entitlement: {
+        allowed: emailVerified && onboardingComplete,
+        tier: p.access_tier,
+        label:
+          p.access_tier === "big_scrub_free"
+            ? "Big Scrub Local · Free Forever"
+            : p.access_tier === "grandfathered_free"
+              ? "Founding Member · Free Access"
+              : "Complimentary Access",
+        emailVerified,
+        onboardingComplete,
+        isBigScrubFree: p.access_tier === "big_scrub_free",
+        distanceKm,
+        trialDaysLeft: null,
+        trialEndsAt: null,
+        subscriptionStatus: p.subscription_status || "none",
+        currentPeriodEnd: p.current_period_end,
+        canManageBilling,
+      },
+      property,
+    };
+  }
+
+  if (p.access_tier === "active_sub" || p.subscription_status === "active" || p.subscription_status === "trialing_paid") {
+    return {
+      entitlement: {
+        allowed: emailVerified && onboardingComplete,
+        tier: "active_sub",
+        label: "Active Subscription ($20/mo)",
+        emailVerified,
+        onboardingComplete,
+        isBigScrubFree: false,
+        distanceKm,
+        trialDaysLeft: null,
+        trialEndsAt: p.trial_ends_at,
+        subscriptionStatus: p.subscription_status || "active",
+        currentPeriodEnd: p.current_period_end,
+        canManageBilling: true,
+      },
+      property,
+    };
+  }
+
+  if (p.access_tier === "trial" && p.trial_ends_at) {
+    const msLeft = new Date(p.trial_ends_at).getTime() - Date.now();
+    if (msLeft > 0) {
+      const daysLeft = Math.max(1, Math.ceil(msLeft / 86_400_000));
+      return {
+        entitlement: {
+          allowed: emailVerified && onboardingComplete,
+          tier: "trial",
+          label: `Free Trial (${daysLeft}d left)`,
+          emailVerified,
+          onboardingComplete,
+          isBigScrubFree: false,
+          distanceKm,
+          trialDaysLeft: daysLeft,
+          trialEndsAt: p.trial_ends_at,
+          subscriptionStatus: p.subscription_status || "trialing",
+          currentPeriodEnd: p.current_period_end,
+          canManageBilling,
+        },
+        property,
+      };
+    }
+  }
+
+  return {
+    entitlement: {
+      allowed: false,
+      tier: "expired",
+      label: "Trial Ended · Subscribe ($20/mo)",
+      emailVerified,
+      onboardingComplete,
+      isBigScrubFree: false,
+      distanceKm,
+      trialDaysLeft: 0,
+      trialEndsAt: p.trial_ends_at,
+      subscriptionStatus: p.subscription_status || "none",
+      currentPeriodEnd: p.current_period_end,
+      canManageBilling,
+    },
+    property,
+  };
+}
+
 // ── UNIFIED LANDOWNER AUTH ROUTES ────────────────────────────────────────────
 app.get(`${BASE}/api/auth/me`, async (c) => {
   if (!c.env.DB) return c.json({ error: "Database not configured." }, 503);
   const user = await requireUser(c.req.raw, c.env.DB);
-  if (!user) return c.json({ authenticated: false, user: null }, 200);
+  if (!user) return c.json({ authenticated: false, user: null, entitlement: null, property: null }, 200);
+  const { entitlement, property } = await getUserEntitlementAndProperty(c.env.DB, user.id, user.name);
   return c.json({
     authenticated: true,
     token: user.token,
     user: { id: user.id, email: user.email, name: user.name },
+    entitlement,
+    property,
   });
 });
 
@@ -228,12 +475,13 @@ app.post(`${BASE}/api/auth/login`, async (c) => {
   if (!user) return c.json({ error: "Incorrect email or password." }, 401);
 
   const candidate = await hashPassword(password, user.salt);
-  if (candidate !== user.password_hash) return c.json({ error: "Incorrect email or password." }, 401);
+  if (!constantTimeEqualHex(candidate, user.password_hash)) return c.json({ error: "Incorrect email or password." }, 401);
 
   const token = await createSession(c.env.DB, user.id);
+  const { entitlement, property } = await getUserEntitlementAndProperty(c.env.DB, user.id, user.name);
   const isHttps = new URL(c.req.url).protocol === "https:";
   c.header("Set-Cookie", buildSharedCookie(token, isHttps));
-  return c.json({ token, user: { id: user.id, email: user.email, name: user.name } });
+  return c.json({ token, user: { id: user.id, email: user.email, name: user.name }, entitlement, property });
 });
 
 app.post(`${BASE}/api/auth/logout`, async (c) => {

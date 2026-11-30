@@ -1,17 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, CheckCircle2, KeyRound, Loader2, Moon, ShieldCheck, Sun } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, KeyRound, Loader2, Lock, LogOut, Mail, MapPin, Moon, RefreshCw, ShieldCheck, Sun, Trees } from "lucide-react";
 import { api } from "../api";
-import type { LandownerUser } from "../types";
+import type { LandownerPropertySeed, LandownerUser, UserEntitlement } from "../types";
 
 interface Props {
-  onAuthenticated: (user: LandownerUser) => void;
+  onAuthenticated: (user: LandownerUser, entitlement?: UserEntitlement | null, property?: LandownerPropertySeed | null) => void;
   isDark?: boolean;
   onToggleTheme?: () => void;
 }
 
 export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
-  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">("register");
-  const [name, setName] = useState("");
+  const [mode, setMode] = useState<"login" | "forgot" | "reset">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [resetToken, setResetToken] = useState("");
@@ -22,12 +21,9 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
     const rt = sp.get("reset");
-    const m = sp.get("mode");
     if (rt) {
       setResetToken(rt);
       setMode("reset");
-    } else if (m === "login") {
-      setMode("login");
     }
   }, []);
 
@@ -39,10 +35,7 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
     try {
       if (mode === "login") {
         const res = await api.login(email, password);
-        onAuthenticated(res.user);
-      } else if (mode === "register") {
-        const res = await api.register(name, email, password);
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, res.entitlement ?? null, res.property ?? null);
       } else if (mode === "forgot") {
         const res = await api.forgot(email);
         setNotice(res.message || "If an account exists, a password reset link has been sent.");
@@ -51,7 +44,8 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
         const url = new URL(window.location.href);
         url.searchParams.delete("reset");
         window.history.replaceState({}, "", url.toString());
-        onAuthenticated(res.user);
+        const me = await api.me().catch(() => null);
+        onAuthenticated(res.user, me?.entitlement ?? null, me?.property ?? null);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -78,54 +72,16 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
         <div className="text-center space-y-1.5">
           <img src="/grazing/app/icon.svg" alt="Grazing & LPA OS" className="w-14 h-14 mx-auto rounded-2xl shadow" />
           <div className="text-[11px] font-bold uppercase tracking-widest text-[#c8892f] dark:text-[#e2a94c]">
-            Field to Forest · Free Australian Cattle &amp; LPA Tools
+            Field to Forest · Unified Landowner Ecosystem
           </div>
           <h1 className="text-2xl font-bold text-[#1f3a2e] dark:text-[#eef3ec]">Grazing &amp; LPA Compliance OS</h1>
           <p className="text-xs text-[#6e6a60] dark:text-[#9eb0a3]">
-            One free unified account unlocks <strong>Grazing &amp; LPA OS</strong>, <strong>Canopy Permaculture</strong>, and{" "}
-            <strong>Big Scrub Regen Planner</strong> with cloud sync across devices.
+            Sign in with your unified Field to Forest account (shared across <strong>Grazing &amp; LPA OS</strong>,{" "}
+            <strong>Canopy Permaculture</strong>, and <strong>Big Scrub Regen Planner</strong>).
           </p>
         </div>
 
-        {mode === "login" || mode === "register" ? (
-          <div className="grid grid-cols-2 gap-1.5 bg-[#efe7d8] dark:bg-[#1a2821] p-1 rounded-xl text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("register");
-                setError(null);
-              }}
-              className={`py-2 rounded-lg transition ${mode === "register" ? "bg-[#1f3a2e] dark:bg-[#2f684e] text-white shadow-sm" : "text-[#4c4840] dark:text-[#9eb0a3]"}`}
-            >
-              Create Free Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("login");
-                setError(null);
-              }}
-              className={`py-2 rounded-lg transition ${mode === "login" ? "bg-[#1f3a2e] dark:bg-[#2f684e] text-white shadow-sm" : "text-[#4c4840] dark:text-[#9eb0a3]"}`}
-            >
-              Sign In (Canopy / FTF)
-            </button>
-          </div>
-        ) : null}
-
         <form onSubmit={submit} className="space-y-3.5">
-          {mode === "register" ? (
-            <div>
-              <label className="block text-xs font-semibold text-[#1f3a2e] dark:text-[#c7d9cc] mb-1">Your Name / Property</label>
-              <input
-                className="ftf-input"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Tom & Sarah Henderson"
-              />
-            </div>
-          ) : null}
-
           {mode !== "reset" ? (
             <div>
               <label className="block text-xs font-semibold text-[#1f3a2e] dark:text-[#c7d9cc] mb-1">Email Address</label>
@@ -183,13 +139,11 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
 
           <button type="submit" disabled={loading} className="ftf-btn ftf-btn-primary w-full py-2.5">
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : mode === "reset" ? <KeyRound className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
-            {mode === "register"
-              ? "Create Free Grazing Account →"
-              : mode === "login"
-                ? "Sign In & Open Grazing OS →"
-                : mode === "forgot"
-                  ? "Email Password Reset Link"
-                  : "Set New Password & Sign In"}
+            {mode === "login"
+              ? "Sign In & Open Grazing OS →"
+              : mode === "forgot"
+                ? "Email Password Reset Link"
+                : "Set New Password & Sign In"}
           </button>
 
           {mode === "forgot" || mode === "reset" ? (
@@ -207,17 +161,108 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: Props) {
           ) : null}
         </form>
 
-        <div className="rounded-xl bg-[#f5efe3] dark:bg-[#1a2821] border border-[#e5dac5] dark:border-[#2a3e34] p-3 text-[11px] text-[#575248] dark:text-[#b4c3b8] flex items-start gap-2">
-          <ShieldCheck className="w-4 h-4 text-[#1f3a2e] dark:text-[#7ec39a] shrink-0 mt-0.5" />
-          <span>
-            100% free for Australian graziers. Built to align with <strong>LPA Standards (June 2024)</strong> Elements 1–7 with interactive rotational grazing maps &amp; 1-click Audit Binder PDF export.
-          </span>
+        <div className="rounded-xl bg-[#f5efe3] dark:bg-[#1a2821] border border-[#e5dac5] dark:border-[#2a3e34] p-4 space-y-2.5 text-center">
+          <div className="text-xs font-bold text-[#1f3a2e] dark:text-[#eef3ec] flex items-center justify-center gap-1.5">
+            <Trees className="w-4 h-4 text-[#2f684e] dark:text-[#7ec39a]" /> New to Field to Forest?
+          </div>
+          <p className="text-[11px] text-[#575248] dark:text-[#b4c3b8] leading-relaxed">
+            Pin your property on Google Maps once — <strong>100% free forever within 50 km of the Big Scrub</strong>, or start a full{" "}
+            <strong>30-day free trial</strong> Australia-wide (no card upfront).
+          </p>
+          <a
+            href="/signup?next=/grazing/app"
+            className="ftf-btn ftf-btn-ochre w-full py-2 text-xs justify-center"
+          >
+            Create Free Account &amp; Map Property <ArrowRight className="w-3.5 h-3.5" />
+          </a>
         </div>
 
         <div className="text-center">
-          <a href="https://fieldtoforestfarm.com.au/grazing" className="inline-flex items-center gap-1 text-xs text-[#6e6a60] dark:text-[#9eb0a3] hover:text-[#1f3a2e] dark:hover:text-[#eef3ec]">
+          <a href="/grazing" className="inline-flex items-center gap-1 text-xs text-[#6e6a60] dark:text-[#9eb0a3] hover:text-[#1f3a2e] dark:hover:text-[#eef3ec]">
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Grazing &amp; LPA App Overview
           </a>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function EntitlementGate({
+  user,
+  entitlement,
+  onRefresh,
+  onLogout,
+}: {
+  user: LandownerUser;
+  entitlement: UserEntitlement;
+  onRefresh: () => Promise<void>;
+  onLogout: () => Promise<void>;
+}) {
+  const [refreshing, setRefreshing] = useState(false);
+  const needsVerify = !entitlement.emailVerified;
+  const needsOnboarding = entitlement.emailVerified && !entitlement.onboardingComplete;
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-[#15281f] via-[#1f3a2e] to-[#284d3c] dark:from-[#080e0b] dark:via-[#0d1612] dark:to-[#13221b] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#fbf8f2] dark:bg-[#141f1a] rounded-2xl shadow-2xl border border-[#e3d9c6] dark:border-[#26382f] p-7 space-y-5 text-center">
+        <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1f3a2e]/12 dark:bg-[#2f684e]/25 text-[#1f3a2e] dark:text-[#8fd4a9] flex items-center justify-center">
+          {needsOnboarding ? <MapPin className="w-7 h-7" /> : needsVerify ? <Mail className="w-7 h-7" /> : <Lock className="w-7 h-7" />}
+        </div>
+
+        <div className="space-y-1.5">
+          <h1 className="text-2xl font-bold text-[#1f3a2e] dark:text-[#eef3ec]">
+            {needsVerify
+              ? "Confirm Your Email First"
+              : needsOnboarding
+                ? "Pin Your Property to Unlock Grazing OS"
+                : "Your 30-Day Free Trial Has Ended"}
+          </h1>
+          <p className="text-xs text-[#6e6a60] dark:text-[#9eb0a3] leading-relaxed">
+            {needsVerify
+              ? `Please click the verification link we sent to ${user.email} before pinning your property on the map.`
+              : needsOnboarding
+                ? "Pin your property on Google Maps so we can check your 50 km Big Scrub free zone eligibility and pre-load your Lot/DP boundary & mapped creeks."
+                : "All your paddocks, mobs, and June 2024 LPA records are safely preserved. Activate your $20 AUD/month membership to unlock Grazing OS, Canopy, and Rainforest Regen together."}
+          </p>
+        </div>
+
+        <div className="space-y-2.5">
+          <a
+            href={needsVerify ? "/signup?next=/grazing/app" : needsOnboarding ? "/onboarding?next=/grazing/app" : "/billing?next=/grazing/app"}
+            className="ftf-btn ftf-btn-primary w-full py-2.5 justify-center"
+          >
+            {needsVerify
+              ? "Resend Verification Link"
+              : needsOnboarding
+                ? "Complete Property Map Onboarding"
+                : "Activate $20 AUD/mo Membership"}
+            <ArrowRight className="w-4 h-4" />
+          </a>
+
+          <div className="flex items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={async () => {
+                setRefreshing(true);
+                try {
+                  await onRefresh();
+                } finally {
+                  setRefreshing(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#dfd4bf] dark:border-[#2a3e34] text-xs font-semibold text-[#1f3a2e] dark:text-[#c7d9cc] hover:bg-black/5 dark:hover:bg-white/5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh Access
+            </button>
+            <button
+              type="button"
+              onClick={() => onLogout()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-500/10"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Sign Out
+            </button>
+          </div>
         </div>
       </div>
     </div>
