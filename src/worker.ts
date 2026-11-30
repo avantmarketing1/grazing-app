@@ -334,7 +334,7 @@ async function getUserEntitlementAndProperty(
         tier: p.access_tier,
         label:
           p.access_tier === "big_scrub_free"
-            ? "Big Scrub Local · Free Forever"
+            ? "Northern Rivers NSW · Free Access"
             : p.access_tier === "grandfathered_free"
               ? "Founding Member · Free Access"
               : "Complimentary Access",

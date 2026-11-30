@@ -396,7 +396,7 @@ export default function App() {
             <img src="/grazing/app/icon.svg" alt="" className="w-8 h-8 rounded-xl" />
             <div>
               <div className="font-display font-semibold text-base leading-tight">Grazing &amp; LPA OS</div>
-              <div className="text-[11px] text-[#b9cbbd]">Field to Forest Farm · LPA June 2024 &amp; Rotational Grazing</div>
+              <div className="text-[11px] text-[#b9cbbd]">Field to Forest Farm · LPA Standards &amp; Rotational Grazing</div>
             </div>
           </div>
 
