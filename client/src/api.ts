@@ -25,6 +25,8 @@ export function clearClientSession() {
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
+    localStorage.removeItem("canopy:authToken");
+    localStorage.removeItem("canopy:authUser");
   } catch {
     /* ignore */
   }

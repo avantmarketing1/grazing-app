@@ -167,12 +167,26 @@ async function ensureSchema(db: D1Database) {
 }
 
 function getSessionToken(req: Request): string | null {
+  const cookieToken = extractCookie(req.headers.get("cookie"), SHARED_LANDOWNER_COOKIE);
+  if (cookieToken) return cookieToken;
   const auth = req.headers.get("Authorization") || "";
   if (auth.startsWith("Bearer ")) {
     const t = auth.slice(7).trim();
     if (t) return t;
   }
-  return extractCookie(req.headers.get("cookie"), SHARED_LANDOWNER_COOKIE);
+  return null;
+}
+
+function getAllSessionTokens(req: Request): string[] {
+  const tokens = new Set<string>();
+  const cookieToken = extractCookie(req.headers.get("cookie"), SHARED_LANDOWNER_COOKIE);
+  if (cookieToken) tokens.add(cookieToken);
+  const auth = req.headers.get("Authorization") || "";
+  if (auth.startsWith("Bearer ")) {
+    const t = auth.slice(7).trim();
+    if (t) tokens.add(t);
+  }
+  return Array.from(tokens);
 }
 
 async function requireUser(req: Request, db: D1Database): Promise<{ id: string; email: string; name: string; token: string } | null> {
@@ -485,10 +499,12 @@ app.post(`${BASE}/api/auth/login`, async (c) => {
 });
 
 app.post(`${BASE}/api/auth/logout`, async (c) => {
-  const token = getSessionToken(c.req.raw);
-  if (token && c.env.DB) {
-    const tokenHash = await sha256Hex(token);
-    await c.env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run().catch(() => {});
+  const tokens = getAllSessionTokens(c.req.raw);
+  if (tokens.length > 0 && c.env.DB) {
+    for (const token of tokens) {
+      const tokenHash = await sha256Hex(token);
+      await c.env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run().catch(() => {});
+    }
   }
   const isHttps = new URL(c.req.url).protocol === "https:";
   c.header("Set-Cookie", buildClearCookie(isHttps));

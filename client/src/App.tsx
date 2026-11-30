@@ -23,7 +23,7 @@ import {
   Users,
   Wheat,
 } from "lucide-react";
-import { api, saveClientSession } from "./api";
+import { api, clearClientSession, saveClientSession } from "./api";
 import { AuthGate, EntitlementGate } from "./components/AuthGate";
 import { BiosecurityWelfareView, BusinessAndRainfallView } from "./components/BiosecurityWelfareAndBusinessViews";
 import { DashboardView } from "./components/DashboardView";
@@ -208,6 +208,10 @@ export default function App() {
           if (!res.entitlement || res.entitlement.allowed) {
             await loadFarmsForUser(res.user, res.property ?? null);
           }
+        } else {
+          clearClientSession();
+          setUser(null);
+          setEntitlement(null);
         }
       } catch {
         // Network error while offline in the yards? Restore cached user & farms from IndexedDB!
