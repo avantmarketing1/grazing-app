@@ -163,7 +163,48 @@ async function ensureSchema(db: D1Database) {
   } catch {
     /* column already exists */
   }
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        reset_at INTEGER NOT NULL
+      )`,
+    )
+    .run();
   schemaReady = true;
+}
+
+function getClientIp(req: Request): string {
+  return req.headers.get("CF-Connecting-IP") || req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() || "unknown";
+}
+
+async function checkPersistentRateLimit(
+  db: D1Database,
+  bucketKey: string,
+  maxAttempts: number,
+  windowMs: number,
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
+  const now = Date.now();
+  const row = await db
+    .prepare("SELECT attempts, reset_at FROM auth_rate_limits WHERE bucket_key = ?")
+    .bind(bucketKey)
+    .first<{ attempts: number; reset_at: number }>();
+  if (!row || row.reset_at <= now) {
+    await db
+      .prepare(
+        `INSERT INTO auth_rate_limits (bucket_key, attempts, reset_at) VALUES (?, 1, ?)
+         ON CONFLICT(bucket_key) DO UPDATE SET attempts = 1, reset_at = excluded.reset_at`,
+      )
+      .bind(bucketKey, now + windowMs)
+      .run();
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (row.attempts >= maxAttempts) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((row.reset_at - now) / 1000)) };
+  }
+  await db.prepare("UPDATE auth_rate_limits SET attempts = attempts + 1 WHERE bucket_key = ?").bind(bucketKey).run();
+  return { allowed: true, retryAfterSec: 0 };
 }
 
 function getSessionToken(req: Request): string | null {
@@ -281,22 +322,13 @@ async function getUserEntitlementAndProperty(
     }>();
 
   if (!p) {
-    const now = new Date().toISOString();
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO landowner_profiles
-         (user_id, first_name, email_verified_at, onboarding_completed_at, access_tier, updated_at, created_at)
-         VALUES (?, ?, ?, ?, 'grandfathered_free', ?, ?)`,
-      )
-      .bind(userId, name, now, now, now, now)
-      .run();
     return {
       entitlement: {
-        allowed: true,
-        tier: "grandfathered_free",
-        label: "Founding Member · Free Access",
-        emailVerified: true,
-        onboardingComplete: true,
+        allowed: false,
+        tier: "trial",
+        label: "Complete Setup at fieldtoforestfarm.com.au",
+        emailVerified: false,
+        onboardingComplete: false,
         isBigScrubFree: false,
         distanceKm: null,
         trialDaysLeft: null,
@@ -445,34 +477,13 @@ app.get(`${BASE}/api/auth/me`, async (c) => {
 });
 
 app.post(`${BASE}/api/auth/register`, async (c) => {
-  if (!c.env.DB) return c.json({ error: "Database not configured." }, 503);
-  await ensureSchema(c.env.DB);
-  const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string; name?: string };
-  const email = (body.email || "").trim().toLowerCase();
-  const password = body.password || "";
-  const name = (body.name || "").trim() || email.split("@")[0] || "Landowner";
-
-  if (!email || !email.includes("@")) return c.json({ error: "Please enter a valid email address." }, 400);
-  if (password.length < 6) return c.json({ error: "Password must be at least 6 characters." }, 400);
-
-  const exists = await c.env.DB.prepare("SELECT id FROM users WHERE email = ? LIMIT 1").bind(email).first();
-  if (exists) {
-    return c.json({ error: "An account with this email already exists (including Canopy & Rainforest Regen accounts). Try signing in instead!" }, 409);
-  }
-
-  const userId = `usr_${randomHex(10)}`;
-  const salt = randomHex(16);
-  const hash = await hashPassword(password, salt);
-  const now = new Date().toISOString();
-
-  await c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(userId, email, name, hash, salt, now)
-    .run();
-
-  const token = await createSession(c.env.DB, userId);
-  const isHttps = new URL(c.req.url).protocol === "https:";
-  c.header("Set-Cookie", buildSharedCookie(token, isHttps));
-  return c.json({ token, user: { id: userId, email, name } });
+  return c.json(
+    {
+      error: "New accounts are created on fieldtoforestfarm.com.au/signup so we can verify your email and set up your property.",
+      signupUrl: "/signup?next=/grazing/app",
+    },
+    403,
+  );
 });
 
 app.post(`${BASE}/api/auth/login`, async (c) => {
@@ -482,6 +493,12 @@ app.post(`${BASE}/api/auth/login`, async (c) => {
   const email = (body.email || "").trim().toLowerCase();
   const password = body.password || "";
   if (!email || !password) return c.json({ error: "Email and password are required." }, 400);
+
+  const rl = await checkPersistentRateLimit(c.env.DB, `grazing_login:${getClientIp(c.req.raw)}:${email}`, 10, 15 * 60_000);
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json({ error: `Too many sign-in attempts. Please wait ${rl.retryAfterSec}s.` }, 429);
+  }
 
   const user = await c.env.DB.prepare("SELECT id, email, name, password_hash, salt FROM users WHERE email = ? LIMIT 1")
     .bind(email)
@@ -517,6 +534,11 @@ app.post(`${BASE}/api/auth/forgot`, async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { email?: string };
   const email = (body.email || "").trim().toLowerCase();
   if (!email || !email.includes("@")) return c.json({ error: "Please enter a valid email address." }, 400);
+  const rl = await checkPersistentRateLimit(c.env.DB, `grazing_forgot:${getClientIp(c.req.raw)}:${email}`, 5, 15 * 60_000);
+  if (!rl.allowed) {
+    c.header("Retry-After", String(rl.retryAfterSec));
+    return c.json({ error: "Too many reset requests. Please wait a few minutes and try again." }, 429);
+  }
   if (!c.env.AWS_ACCESS_KEY_ID || !c.env.AWS_SECRET_ACCESS_KEY) {
     // Delegate seamlessly via Cloudflare Service Binding to Canopy's SES password-reset handler (same DB & user account)
     try {
